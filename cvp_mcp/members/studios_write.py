@@ -8,6 +8,9 @@ from typing import Any
 from cvp_mcp.env import env_datadict_from_os
 from cvp_mcp.errors import client_error
 from cvp_mcp.grouped_tool import MemberSpec
+from cvp_mcp.grpc.studio_campus_svi_inputs import (
+    set_cvp_campus_svi_inputs as grpc_set_campus_svi_inputs,
+)
 from cvp_mcp.grpc.studio_crud import (
     create_cvp_studio as grpc_create_studio,
 )
@@ -312,6 +315,30 @@ def studios_write_set_telemetry_inputs(
     )
 
 
+def studios_write_set_campus_svi_inputs(
+    workspace_id: str,
+    expected_inputs_sha256: str,
+    operations: list[dict],
+    confirm: bool = False,
+    preview_token: str | None = None,
+    campus_tag: str = "Campus:campus-1709",
+    pod_tag: str = "Campus-Pod:1",
+) -> dict:
+    """Compare and set Campus Fabric SVI entries under campusServices."""
+    return _write_call(
+        "set_campus_svi_inputs_failed",
+        "set_cvp_campus_svi_inputs",
+        grpc_set_campus_svi_inputs,
+        workspace_id,
+        expected_inputs_sha256,
+        operations,
+        confirm=confirm,
+        campus_tag=campus_tag,
+        pod_tag=pod_tag,
+        preview_token_value=preview_token,
+    )
+
+
 def members() -> dict[str, MemberSpec]:
     """Return studio write member specifications keyed by action."""
     workspace_id = {
@@ -574,6 +601,43 @@ def members() -> dict[str, MemberSpec]:
                 **confirmation,
             },
             call=studios_write_set_mss_inputs,
+        ),
+        "set_campus_svi_inputs": MemberSpec(
+            action="set_campus_svi_inputs",
+            description=(
+                "Compare and set Campus Fabric SVI entries under campusServices."
+            ),
+            required=["workspace_id", "expected_inputs_sha256", "operations"],
+            properties={
+                **workspace_id,
+                "expected_inputs_sha256": {
+                    "type": "string",
+                    "description": (
+                        "64-hex inputs_sha256 from studios.inputs for "
+                        "studio-avd-campus-fabric."
+                    ),
+                },
+                "operations": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": (
+                        "Campus SVI edits: op upsert_svi with entry, or remove_svi "
+                        "with id. Match by integer VLAN id."
+                    ),
+                },
+                "campus_tag": {
+                    "type": "string",
+                    "default": "Campus:campus-1709",
+                    "description": "campusServices tags.query to target.",
+                },
+                "pod_tag": {
+                    "type": "string",
+                    "default": "Campus-Pod:1",
+                    "description": "campusPodsServices tags.query to target.",
+                },
+                **confirmation,
+            },
+            call=studios_write_set_campus_svi_inputs,
         ),
         "set_telemetry_inputs": MemberSpec(
             action="set_telemetry_inputs",

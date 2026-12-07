@@ -263,6 +263,7 @@ def test_studios_write_group_catalog_and_confirm_refusal(monkeypatch):
         "create_studio",
         "delete_studio",
         "set_mss_inputs",
+        "set_campus_svi_inputs",
         "set_telemetry_inputs",
     }
     assert "never submits" in group.description
@@ -273,7 +274,13 @@ def test_studios_write_group_catalog_and_confirm_refusal(monkeypatch):
     assert "used verbatim" in schema["device_id"]["description"]
     assert "hostname, FQDN, or MAC resolution" in schema["device_id"]["description"]
     assert "studios.inputs" in schema["expected_inputs_sha256"]["description"]
-    assert "upsert|remove|set_policy_rules" in schema["operations"]["description"]
+    assert "set_campus_svi_inputs" in schema["operations"]["description"]
+    assert "set_mss_inputs" in schema["operations"]["description"]
+    assert "set_telemetry_inputs" in schema["operations"]["description"]
+    mss_help = next(
+        a for a in group.help()["actions"] if a["action"] == "set_mss_inputs"
+    )
+    assert "upsert|remove|set_policy_rules" in mss_help["fields"]["operations"]
     assert result["object"]["error"]["code"] == "preview_required"
     urlopen.assert_not_called()
 

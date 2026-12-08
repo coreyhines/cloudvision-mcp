@@ -6,6 +6,7 @@ import asyncio
 import concurrent.futures
 import logging
 import re
+import threading
 from collections.abc import Coroutine
 from typing import Any, TypeVar
 
@@ -58,29 +59,39 @@ def _dedupe_device_keys(*candidates: str) -> list[str]:
 def _run_async_in_sync_context(coro: Coroutine[Any, Any, _T]) -> _T:
     """Run ``coro`` from sync code when an event loop may already be running (e.g. MCP).
 
-    The worker thread is a daemon so a hung coroutine cannot outlive the
-    process. On timeout the thread is left orphaned rather than joined:
-    ``shutdown(wait=True)`` would block until the coroutine finishes, which
-    made the timeout bound only decide whether to raise, not how long the
-    call takes. aiohttp 3.x cancels in-flight tasks when its loop closes, so
-    the orphan's own network timeouts still release its connections.
+    Uses a daemon thread so a hung coroutine cannot stall process exit:
+    ``ThreadPoolExecutor`` workers are non-daemon on 3.9+, and joining them
+    at interpreter shutdown used to block container restarts after a timeout.
+    Inside the worker the coroutine is wrapped in ``asyncio.wait_for`` so the
+    bound cancels the task rather than only deciding whether the caller raises.
     """
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    future = pool.submit(asyncio.run, coro)
+
+    bound = RPC_TIMEOUT * 4
+    future: concurrent.futures.Future[_T] = concurrent.futures.Future()
+
+    def _worker() -> None:
+        try:
+
+            async def _limited() -> _T:
+                return await asyncio.wait_for(coro, timeout=bound)
+
+            future.set_result(asyncio.run(_limited()))
+        except Exception as exc:  # noqa: BLE001 - delivered via Future
+            if not future.done():
+                future.set_exception(exc)
+
+    thread = threading.Thread(target=_worker, name="cvp-async-helper", daemon=True)
+    thread.start()
     try:
-        return future.result(timeout=RPC_TIMEOUT * 4)
-    except concurrent.futures.TimeoutError:
-        logging.error(
-            "async helper exceeded %ds; orphaning the worker thread",
-            RPC_TIMEOUT * 4,
-        )
-        raise
-    finally:
-        pool.shutdown(wait=False)
+        return future.result(timeout=bound + 1.0)
+    except TimeoutError:
+        # Covers asyncio.wait_for timeout (via Future) and the result bound.
+        logging.error("async helper exceeded %ds; orphaning daemon worker", bound)
+        raise TimeoutError("async_helper_timeout") from None
 
 
 def _cvp_https_base(cvp: str) -> str:

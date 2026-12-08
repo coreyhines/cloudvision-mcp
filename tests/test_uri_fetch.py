@@ -127,15 +127,15 @@ def test_fetch_uri_with_bearer_refuses_cross_host_redirect():
     urllib follows redirects transparently; the guarded redirect handler
     re-checks the allowlist per hop and refuses a disallowed target.
     """
-    from urllib.error import HTTPError
+    from urllib.error import URLError
 
     handler = uri_fetch._AllowlistRedirect("cvp.example.com")
     req = uri_fetch.urllib.request.Request("https://cvp.example.com/config/1")
-    with pytest.raises(HTTPError) as excinfo:
+    with pytest.raises(URLError) as excinfo:
         handler.redirect_request(
             req, None, 302, "Found", {}, "https://evil.example.net/steal"
         )
-    assert excinfo.value.code == 302
+    assert "redirect_host_not_allowed:" in str(excinfo.value.reason)
     # Same-host redirect passes through to the default handler behavior.
     assert (
         handler.redirect_request(
@@ -143,6 +143,26 @@ def test_fetch_uri_with_bearer_refuses_cross_host_redirect():
         )
         is not None
     )
+
+
+@pytest.mark.real_uri_opener
+def test_build_opener_wires_allowlist_redirect_and_ssl_context():
+    """Production opener must keep the redirect guard and the caller's SSL ctx.
+
+    The autouse urlopen bridge is skipped for this test so CI notices if
+    ``_build_opener`` drops either handler.
+    """
+    import ssl
+    import urllib.request
+
+    ctx = ssl.create_default_context()
+    opener = uri_fetch._build_opener("cvp.example.com", ctx)
+    assert any(isinstance(h, uri_fetch._AllowlistRedirect) for h in opener.handlers)
+    https_handlers = [
+        h for h in opener.handlers if isinstance(h, urllib.request.HTTPSHandler)
+    ]
+    assert https_handlers
+    assert https_handlers[0]._context is ctx
 
 
 def test_get_json_with_bearer_accepts_plain_single_object():

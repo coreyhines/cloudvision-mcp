@@ -44,9 +44,9 @@ class _AllowlistRedirect(urllib.request.HTTPRedirectHandler):
             logging.error(
                 "URI fetch redirect blocked (host not allowlisted): %s", newurl
             )
-            raise urllib.error.HTTPError(
-                newurl, code, "redirect target host not allowlisted", headers, fp
-            )
+            # URLError (not HTTPError) so callers map this to
+            # redirect_host_not_allowed instead of http_error:3xx.
+            raise urllib.error.URLError(f"redirect_host_not_allowed:{newurl}")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -102,6 +102,12 @@ def fetch_uri_with_bearer(
     except urllib.error.HTTPError as e:
         logging.error("URI fetch HTTP error: %s %s", e.code, uri)
         return None, f"http_error:{e.code}"
+    except urllib.error.URLError as e:
+        reason = str(getattr(e, "reason", e))
+        if reason.startswith("redirect_host_not_allowed:"):
+            return None, "redirect_host_not_allowed"
+        logging.error("URI fetch error: %s %s", uri, e)
+        return None, "uri_fetch_failed"
     except Exception as e:
         logging.error("URI fetch error: %s %s", uri, e)
         return None, "uri_fetch_failed"
@@ -345,6 +351,12 @@ def post_json_with_bearer(
     except urllib.error.HTTPError as e:
         logging.error("POST HTTP error: %s %s", e.code, uri)
         return None, f"http_error:{e.code}"
+    except urllib.error.URLError as e:
+        reason = str(getattr(e, "reason", e))
+        if reason.startswith("redirect_host_not_allowed:"):
+            return None, "redirect_host_not_allowed"
+        logging.error("POST error: %s %s", uri, e)
+        return None, "uri_post_failed"
     except Exception as e:
         logging.error("POST error: %s %s", uri, e)
         return None, "uri_post_failed"
@@ -401,6 +413,12 @@ def post_raw_with_bearer(
     except urllib.error.HTTPError as e:
         logging.error("POST HTTP error: %s %s", e.code, uri)
         return None, f"http_error:{e.code}"
+    except urllib.error.URLError as e:
+        reason = str(getattr(e, "reason", e))
+        if reason.startswith("redirect_host_not_allowed:"):
+            return None, "redirect_host_not_allowed"
+        logging.error("POST raw error: %s %s", uri, e)
+        return None, "uri_post_failed"
     except Exception as e:
         logging.error("POST raw error: %s %s", uri, e)
         return None, "uri_post_failed"

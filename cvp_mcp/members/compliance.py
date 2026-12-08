@@ -34,6 +34,9 @@ def compliance_bugs() -> dict:
                 device = grpc_one_inventory_serial(channel, bug["serial_number"])
                 if device:
                     devices.append(device)
+        # Connector bug-detail lookup belongs inside the same guard: a failure
+        # after a successful exposure stream used to escape as a raw exception.
+        bug_info = conn_get_info_bugs(datadict, bug_ids)
     except Exception as exc:
         return client_error(
             "compliance_bugs_failed",
@@ -41,7 +44,7 @@ def compliance_bugs() -> dict:
             context="compliance.bugs",
         )
     return {
-        "bug_info": conn_get_info_bugs(datadict, bug_ids),
+        "bug_info": bug_info,
         "bugs": bugs,
         "devices": devices,
     }

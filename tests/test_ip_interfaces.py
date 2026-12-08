@@ -88,8 +88,8 @@ def test_interface_names_are_not_nested_paths():
         assert "/" not in row["interface"]
 
 
-def test_reports_partial_when_a_candidate_path_fails():
-    """A candidate path that raises means the sweep was cut short."""
+def test_fallback_candidate_success_is_full_coverage():
+    """Ordered alternatives: a miss then a hit is full coverage, not partial."""
     calls = {"n": 0}
 
     def _keyed(_client, _device_id, path_elts):
@@ -98,6 +98,19 @@ def test_reports_partial_when_a_candidate_path_fails():
         if calls["n"] == 1:
             raise RuntimeError("UNAVAILABLE: resource exhausted")
         return {"Ethernet9": {"address": "10.9.9.9/24"}}
+
+    with patch.object(interfaces, "GRPCClient", MagicMock()):
+        with patch.object(interfaces, "get_device_path_keyed", side_effect=_keyed):
+            result = interfaces.grpc_get_ip_interfaces({"cvp": "cv:443"}, "SN1")
+
+    assert result["coverage"] == "full"
+    assert not any(w.startswith("ip_path_failed:") for w in result["warnings"])
+    assert any(r.get("interface") == "Ethernet9" for r in result["items"])
+
+
+def test_all_candidate_paths_failing_is_partial():
+    def _keyed(_client, _device_id, path_elts):
+        raise RuntimeError("UNAVAILABLE: resource exhausted")
 
     with patch.object(interfaces, "GRPCClient", MagicMock()):
         with patch.object(interfaces, "get_device_path_keyed", side_effect=_keyed):

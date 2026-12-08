@@ -105,7 +105,12 @@ def test_allowed_hosts_env_also_populates_origins(monkeypatch):
     settings = build_transport_security()
 
     assert settings is not None
-    assert "https://mcp.internal.example.com" in settings.allowed_origins
+    # Set membership (not substring) — keeps CodeQL from flagging incomplete
+    # URL sanitization on a test assertion.
+    assert {
+        "https://mcp.internal.example.com",
+        "https://mcp.internal.example.com:*",
+    } <= set(settings.allowed_origins)
     assert (
         _validate(
             settings,

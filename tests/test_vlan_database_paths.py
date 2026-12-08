@@ -92,20 +92,16 @@ def test_membership_read_failure_does_not_lose_vlan_rows(monkeypatch):
     assert any(w == "switchport_membership_failed" for w in result["warnings"])
 
 
-def test_reports_partial_when_a_vlan_path_fails():
-    """A VLAN candidate path that raises means the sweep was cut short."""
+def test_reports_partial_when_all_vlan_paths_fail():
+    """Only when every VLAN candidate raises is coverage partial."""
     from unittest.mock import MagicMock, patch
 
     from cvp_mcp.grpc import interfaces as _interfaces
-
-    calls = {"n": 0}
 
     def _keyed(_client, _device_id, path_elts):
         tail = [p for p in path_elts if isinstance(p, str)]
         if "switchIntfConfig" in tail:
             return {}
-        calls["n"] += 1
-        # Every VLAN database candidate path fails.
         raise RuntimeError("UNAVAILABLE: sysdb timeout")
 
     with patch.object(_interfaces, "GRPCClient", MagicMock()):
@@ -114,3 +110,30 @@ def test_reports_partial_when_a_vlan_path_fails():
 
     assert result["coverage"] == "partial"
     assert any(w.startswith("vlan_path_failed:") for w in result["warnings"])
+
+
+def test_vlan_fallback_success_clears_path_failures():
+    """A miss on an earlier candidate then a hit is full coverage."""
+    from unittest.mock import MagicMock, patch
+
+    from cvp_mcp.grpc import interfaces as _interfaces
+
+    vlan_rows = {"2": {"name": "2", "configuredName": "wired-lan"}}
+    calls = {"n": 0}
+
+    def _keyed(_client, _device_id, path_elts):
+        tail = [p for p in path_elts if isinstance(p, str)]
+        if "switchIntfConfig" in tail:
+            return {}
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("UNAVAILABLE: first candidate missing")
+        return dict(vlan_rows)
+
+    with patch.object(_interfaces, "GRPCClient", MagicMock()):
+        with patch.object(_interfaces, "get_device_path_keyed", side_effect=_keyed):
+            result = _interfaces.grpc_get_vlans({"cvp": "cv:443"}, "SN1")
+
+    assert any(r.get("vlan_id") == "2" for r in result["items"])
+    assert result["coverage"] == "full"
+    assert not any(w.startswith("vlan_path_failed:") for w in result["warnings"])

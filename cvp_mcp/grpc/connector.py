@@ -125,14 +125,25 @@ def _path_key(element) -> str:
 
 
 def get_device_path_keyed(
-    client, device_id: str, pathElts: list, dtype: str = "device"
+    client,
+    device_id: str,
+    pathElts: list,
+    dtype: str = "device",
+    *,
+    key_index: int = -1,
 ):
-    """Get a path, keyed by each notification's last path element.
+    """Get a path, keyed by a path element from each notification.
 
     ``get`` merges every notification's ``updates`` into one dict, which drops
     the path and so collapses sibling nodes onto each other: a query for
     ``.../intfConfig/*`` returned one interface's 39 attribute names instead of
     the 61 interfaces. Keying by the notification path keeps them apart.
+
+    ``key_index`` selects which path element becomes the dict key (default
+    ``-1``, the last element). Use ``-2`` when every notification ends in the
+    same literal (e.g. ``.../intfStatus/<Port-Channel>/member``) so siblings
+    are keyed by the element before it instead of collapsing onto one entry.
+    Notifications whose path is too short for ``key_index`` are skipped.
     """
     result: dict = {}
     query = [create_query([(pathElts, [])], device_id, dtype)]
@@ -141,7 +152,11 @@ def get_device_path_keyed(
             updates = serialize_cloudvision_data(notif["updates"])
             path = notif.get("path_elements") or []
             if path:
-                result[_path_key(path[-1])] = updates
+                try:
+                    key = _path_key(path[key_index])
+                except IndexError:
+                    continue
+                result[key] = updates
             elif isinstance(updates, dict):
                 result.update(updates)
     return result

@@ -140,3 +140,41 @@ def test_keyed_get_leaves_plain_keys_alone():
     out = connector.get_device_path_keyed(client, "SN1", ["Sysdb"])
 
     assert set(out) == {"Ethernet1"}
+
+
+def test_keyed_get_key_index_penultimate_avoids_literal_collapse():
+    """Paths ending in the same literal must key by the element before it."""
+    client = MagicMock()
+    client.get.return_value = _batch(
+        {
+            "path_elements": [
+                "Sysdb",
+                "lag",
+                "intfStatus",
+                "Port-Channel8",
+                "member",
+            ],
+            "updates": {"Ethernet8/1": {}},
+        },
+        {
+            "path_elements": [
+                "Sysdb",
+                "lag",
+                "intfStatus",
+                "Port-Channel1",
+                "member",
+            ],
+            "updates": {"Ethernet27/1": {}},
+        },
+    )
+
+    collapsed = connector.get_device_path_keyed(
+        client, "SN1", ["Sysdb", "lag", "intfStatus"]
+    )
+    keyed = connector.get_device_path_keyed(
+        client, "SN1", ["Sysdb", "lag", "intfStatus"], key_index=-2
+    )
+
+    assert set(collapsed) == {"member"}
+    assert set(keyed) == {"Port-Channel8", "Port-Channel1"}
+    assert keyed["Port-Channel8"] == {"Ethernet8/1": {}}

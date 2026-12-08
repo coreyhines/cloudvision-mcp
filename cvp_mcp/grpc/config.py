@@ -293,13 +293,22 @@ def grpc_get_device_config(
     dev_type = device_facts.get("device_type")
     query_configstatus = device_type_supports_running_config(dev_type)
 
+    # configstatus Summary/Configuration are keyed by the CloudVision serial.
+    # The caller may have passed a hostname, FQDN, or system MAC (the member
+    # schema advertises all four forms); the resolution chain above already
+    # found the serial, so key the RPCs by it and keep the raw input for the
+    # envelope.
+    configstatus_device_id = (device_facts.get("serial_number") or device_id).strip()
+
     summary_obj: dict[str, Any] = {}
     designed_uri, running_uri = "", ""
 
     if query_configstatus:
         try:
             sreq = cs.SummaryRequest(
-                key=cm.SummaryKey(device_id=wrappers.StringValue(value=device_id))
+                key=cm.SummaryKey(
+                    device_id=wrappers.StringValue(value=configstatus_device_id)
+                )
             )
             sresp = summary_stub.GetOne(sreq, timeout=RPC_TIMEOUT)
             if sresp and sresp.HasField("value"):
@@ -315,7 +324,7 @@ def grpc_get_device_config(
             ):
                 creq = cs.ConfigurationRequest(
                     key=cm.ConfigKey(
-                        device_id=wrappers.StringValue(value=device_id),
+                        device_id=wrappers.StringValue(value=configstatus_device_id),
                         type=cfg_type,
                     )
                 )

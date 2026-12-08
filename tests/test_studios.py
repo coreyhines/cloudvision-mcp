@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from cvp_mcp.grpc.config_async_flow import (
     extract_designed_sources,
     studio_keys_from_sources,
@@ -177,6 +179,44 @@ def test_get_cvp_workspaces() -> None:
     assert (
         "build-3e099483-7eab-4d27-b442-2a5c1fc6d2d1" in out["items"][0]["response_ids"]
     )
+
+
+@pytest.mark.parametrize(
+    "warning",
+    ["truncated_to_96000000_bytes", "ndjson_skip_invalid_line:3"],
+)
+def test_incomplete_stream_reads_report_partial_coverage(warning) -> None:
+    """A /all stream that lost rows is a fragment, even though rows survive."""
+    raw = _load("studio_mainline_event_handler.json")
+    assert isinstance(raw, dict)
+    ws_raw = _load("workspace_response_sample.json")
+    assert isinstance(ws_raw, dict)
+    value = raw["value"]
+    ws_value = ws_raw["result"]["value"]
+    inputs_value = {
+        "key": {"studioId": "TOPOLOGY", "workspaceId": "", "path": {}},
+        "inputs": json.dumps({"devices": [{"hostname": "720xp-48"}]}),
+    }
+    with patch(
+        "cvp_mcp.grpc.studios.get_ndjson_all_values_with_bearer",
+        return_value=([value], None, [warning]),
+    ):
+        studios_out = get_cvp_studios(_DATADICT)
+        templates_out = search_cvp_studio_templates(_DATADICT, "logging", max_hits=5)
+    with patch(
+        "cvp_mcp.grpc.studios.get_ndjson_all_values_with_bearer",
+        return_value=([ws_value], None, [warning]),
+    ):
+        workspaces_out = get_cvp_workspaces(_DATADICT)
+    with patch(
+        "cvp_mcp.grpc.studios.get_ndjson_all_values_with_bearer",
+        return_value=([inputs_value], None, [warning]),
+    ):
+        inputs_out = get_cvp_studio_inputs(_DATADICT, "TOPOLOGY")
+    for out in (studios_out, templates_out, workspaces_out, inputs_out):
+        assert out["coverage"] == "partial"
+        assert out["items"]
+        assert warning in out["warnings"]
 
 
 def test_get_cvp_workspace_unwraps_result() -> None:

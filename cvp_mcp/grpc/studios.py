@@ -32,6 +32,23 @@ _MAINLINE_WORKSPACE_ID = ""
 # before mainline (workspaceId="") rows appeared. Keep headroom under 128 MiB.
 _NDJSON_MAX_BYTES = 96_000_000
 _TEMPLATE_BODY_WARN_BYTES = 100_000
+# An /all stream with either of these markers lost rows: truncated against the
+# byte cap, or a line that would not parse. Same markers the 2.x write paths
+# refuse on (studio_tags._INCOMPLETE_WARNINGS, _load_root_inputs); a Phase 1
+# list reader must not answer coverage="full" on a stream it knows is partial.
+_INCOMPLETE_STREAM_MARKERS: tuple[str, ...] = (
+    "truncated_to_",
+    "ndjson_skip_invalid_line",
+)
+
+
+def _stream_incomplete(warnings: list[str]) -> bool:
+    """True when any warning shows the /all stream was not fully read."""
+    return any(
+        marker in str(warning)
+        for warning in warnings
+        for marker in _INCOMPLETE_STREAM_MARKERS
+    )
 
 
 def _token_base(datadict: dict[str, Any]) -> tuple[str, str, list[str]]:
@@ -168,9 +185,13 @@ def get_cvp_studios(datadict: dict[str, Any]) -> dict[str, Any]:
             warnings=warnings,
         )
     items = [_summarize_studio(v) for v in (values or [])]
+    coverage = "full" if items else "none"
+    if items and _stream_incomplete(warnings):
+        # Rows the stream lost are gone; the list is not "everything".
+        coverage = "partial"
     return tool_envelope(
         data_source="resource_api:studio.v1",
-        coverage="full" if items else "none",
+        coverage=coverage,
         items=items,
         warnings=warnings,
     )
@@ -330,9 +351,16 @@ def get_cvp_studio_inputs(
                 "inputs_sha256": inputs_sha256(parsed_inputs),
             }
         )
+    if items:
+        # A digest taken from a truncated/skipped stream would never match the
+        # whole document, and a row the client filter dropped is unknown; the
+        # coverage marker says the items are a fragment.
+        coverage = "partial" if _stream_incomplete(warnings) else "full"
+    else:
+        coverage = "none"
     return tool_envelope(
         data_source="resource_api:studio.v1.inputs",
-        coverage="full" if items else "none",
+        coverage=coverage,
         items=items,
         warnings=warnings,
     )
@@ -480,9 +508,14 @@ def search_cvp_studio_templates(
             )
             if len(items) >= max_hits:
                 break
+    items_present = bool(items)
     return tool_envelope(
         data_source="resource_api:studio.v1",
-        coverage="full" if items else "none",
+        coverage=(
+            "full"
+            if items_present and not _stream_incomplete(warnings)
+            else "partial" if items_present else "none"
+        ),
         items=items,
         warnings=warnings,
     )
@@ -540,9 +573,12 @@ def get_cvp_workspaces(datadict: dict[str, Any]) -> dict[str, Any]:
             warnings=warnings,
         )
     items = [_summarize_workspace(v) for v in (values or [])]
+    coverage = "full" if items else "none"
+    if items and _stream_incomplete(warnings):
+        coverage = "partial"
     return tool_envelope(
         data_source="resource_api:workspace.v1",
-        coverage="full" if items else "none",
+        coverage=coverage,
         items=items,
         warnings=warnings,
     )

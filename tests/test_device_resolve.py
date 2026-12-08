@@ -111,6 +111,53 @@ def test_device_matches_query_accepts_own_fqdn_and_prefix():
     assert device_resolve._device_matches_query(_PHYSICAL, "720xp-24") is True
 
 
+def test_mac_variants_cover_dotted_eos_form():
+    """Dotted-hex (EOS display format) is a first-class MAC query form."""
+    variants = device_resolve._mac_variants("aa:bb:cc:dd:ee:01")
+    assert "aabb.ccdd.ee01" in variants
+    assert variants == device_resolve._mac_variants("aabb.ccdd.ee01")
+    assert variants == device_resolve._mac_variants("aabbccddeeo1".replace("o", "0"))
+    other = device_resolve._mac_variants("aa:bb:cc:dd:ee:02")
+    assert "aabb.ccdd.ee01" not in other
+
+
+def test_dotted_mac_query_matches_exact_path():
+    """A dotted query must match a colon-stored MAC exactly, not partially."""
+    assert device_resolve._device_matches_query(_PHYSICAL, "aabb.ccdd.ee01") is True
+    assert device_resolve._device_matches_query(_PHYSICAL, "aa:bb:cc:dd:ee:01") is True
+    assert device_resolve._device_matches_query(_PHYSICAL, "aabbccddee01") is True
+    assert device_resolve._device_matches_query(_PHYSICAL, "aabb.ccdd.ee02") is False
+
+
+def test_resolve_inventory_scan_by_dotted_mac():
+    channel = MagicMock()
+    with patch.object(device_resolve, "grpc_one_inventory_serial", return_value=None):
+        with patch.object(
+            device_resolve, "grpc_one_device_by_hostname", return_value=None
+        ):
+            with patch.object(
+                device_resolve,
+                "_inventory_lookup_device",
+                return_value=({}, "not_found"),
+            ):
+                with patch.object(
+                    device_resolve,
+                    "grpc_all_inventory",
+                    return_value=([_PHYSICAL], []),
+                ):
+                    serial, info, warns, candidates = (
+                        device_resolve.resolve_device_to_serial(
+                            {"cvp": "cvp.example:443", "cvtoken": "tok"},
+                            "aabb.ccdd.ee01",
+                            channel=channel,
+                        )
+                    )
+    assert serial == "JPE19151499"
+    assert info == _PHYSICAL
+    assert warns == []
+    assert candidates == []
+
+
 def test_resolve_unknown_device():
     channel = MagicMock()
     with patch.object(device_resolve, "grpc_one_inventory_serial", return_value=None):

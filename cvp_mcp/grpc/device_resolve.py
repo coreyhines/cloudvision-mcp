@@ -57,6 +57,10 @@ def _mac_variants(value: str) -> set[str]:
     if len(compact) == 12 and all(c in "0123456789abcdef" for c in compact):
         colon = ":".join(compact[i : i + 2] for i in range(0, 12, 2))
         variants.add(colon)
+        # EOS displays MACs dotted (aabb.ccdd.ee01); the device_id schema
+        # accepts "system MAC", so dotted queries must match colon- or
+        # compact-stored MACs exactly like the colon query does.
+        variants.add(".".join(compact[i : i + 4] for i in range(0, 12, 4)))
     return variants
 
 

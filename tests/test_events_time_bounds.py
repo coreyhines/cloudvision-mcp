@@ -86,6 +86,17 @@ def test_good_iso_bounds_reach_the_request_with_no_warning():
 def test_unparsable_bound_is_reported_and_not_sent(kwargs, expected):
     out, req = _run(**kwargs)
     assert out["warnings"] == expected
+    supplied_failed = all(
+        f"unrecognized_{side}_time" in expected
+        for side, arg in (("start", "start_time"), ("end", "end_time"))
+        if kwargs.get(arg)
+    )
+    if supplied_failed:
+        # Every requested side failed: refuse the unbounded stream.
+        assert req is None
+        assert out["coverage"] == "none"
+        return
+    assert req is not None
     for side, arg in (("start", "start_time"), ("end", "end_time")):
         if not kwargs.get(arg):
             continue
@@ -94,9 +105,10 @@ def test_unparsable_bound_is_reported_and_not_sent(kwargs, expected):
 
 
 def test_one_garbage_bound_does_not_drop_the_good_one():
-    """A good start must survive an unparsable end."""
+    """A good start must survive an unparsable end, marked partial."""
     out, req = _run(start_time="2026-12-06T00:00:00Z", end_time="yesterday")
     assert out["warnings"] == ["unrecognized_end_time"]
+    assert out["coverage"] == "partial"
     assert req.HasField("time")
     assert req.time.HasField("start")
     assert not req.time.HasField("end")
@@ -128,7 +140,8 @@ def test_search_reports_the_same_bound_warnings():
     with patch.object(events.es, "EventServiceStub", lambda ch: _FakeStub(ch, seen)):
         out = events.grpc_search_cvp_events(channel, "link", start_time="recently")
     assert out["warnings"] == ["unrecognized_start_time"]
-    assert not seen[0].HasField("time")
+    assert out["coverage"] == "none"
+    assert seen == []
 
 
 def test_time_bounds_helper_returns_bounds_plus_warnings():

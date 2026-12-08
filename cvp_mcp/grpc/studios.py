@@ -772,9 +772,18 @@ def get_cvp_designed_config(datadict: dict[str, Any], device_id: str) -> dict[st
 
     try:
         data, err = _run_async_in_sync_context(_run())
+    except TimeoutError:
+        warnings.append("async_helper_timeout")
+        return tool_envelope(
+            device_id=serial,
+            data_source="service_api:compliancecheck.getconfig",
+            coverage="none",
+            obj={},
+            warnings=warnings,
+        )
     except Exception as e:  # noqa: BLE001
         logging.debug("designed config fetch failed: %s", e)
-        warnings.append(str(e))
+        warnings.append("designed_config_fetch_failed")
         return tool_envelope(
             device_id=serial,
             data_source="service_api:compliancecheck.getconfig",

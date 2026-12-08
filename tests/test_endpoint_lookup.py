@@ -358,8 +358,9 @@ def test_get_cvp_all_endpoint_locations_seed_failure(monkeypatch):
         ):
             out = endpoint_members.endpoint_list()
 
-    assert out["error"] == "seed_failed:inventory down"
-    assert out["warnings"] == []
+    assert out["error"] == "endpoint_list_failed"
+    assert "inventory down" not in repr(out)
+    assert "warnings" not in out
 
 
 def test_get_cvp_endpoint_locations_filtered_smoke(monkeypatch):

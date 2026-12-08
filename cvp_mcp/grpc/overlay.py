@@ -89,6 +89,7 @@ def grpc_get_features(datadict: dict[str, Any], device_id: str) -> dict[str, Any
         )
     warnings: list[str] = []
     snapshots: dict[str, Any] = {}
+    failed: list[str] = []
     for label, path in (
         (
             "features_guess",
@@ -100,8 +101,14 @@ def grpc_get_features(datadict: dict[str, Any], device_id: str) -> dict[str, Any
         ),
     ):
         _, data = _fetch(datadict, device_id, path, label)
-        if data and not _is_error_stub(data):
+        if _is_error_stub(data):
+            failed.append(label)
+            continue
+        if data:
             snapshots[label] = data
+    if failed:
+        # Names only: stub text carries serial, dataset path, and gRPC status.
+        warnings.append(f"feature_subtrees_failed:{','.join(failed)}")
     if not snapshots:
         warnings.append("no_feature_paths_returned_data")
     return tool_envelope(
@@ -130,7 +137,11 @@ def grpc_get_evpn(datadict: dict[str, Any], device_id: str) -> dict[str, Any]:
         [device_id, "Sysdb", "evpn", Wildcard()],
         "evpn",
     )
-    if not data or _is_error_stub(data):
+    if _is_error_stub(data):
+        # Do not serve the stub: its text carries serial, path, and gRPC status.
+        warnings.append("evpn_fetch_failed")
+        data = {}
+    elif not data:
         warnings.append("no_evpn_data")
     return tool_envelope(
         device_id=device_id,
@@ -157,11 +168,17 @@ def grpc_get_vxlan(datadict: dict[str, Any], device_id: str) -> dict[str, Any]:
         [device_id, "Sysdb", "interface", "config", "vxlan", Wildcard()],
     )
     merged: dict[str, Any] = {}
+    failed: list[str] = []
     for path in paths:
         _, data = _fetch(datadict, device_id, list(path), "vxlan")
         key = "/".join(str(p) for p in path)
-        if data and not _is_error_stub(data):
+        if _is_error_stub(data):
+            failed.append(key)
+            continue
+        if data:
             merged[key] = data
+    if failed:
+        warnings.append(f"vxlan_paths_failed:{','.join(failed)}")
     if not merged:
         warnings.append("no_vxlan_data")
     return tool_envelope(

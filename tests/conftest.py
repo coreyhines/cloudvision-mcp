@@ -51,8 +51,15 @@ def _bridge(stack: ExitStack) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _bridge_urlopen_patches():
-    """Route opener.open through urllib.request.urlopen (resolved at call time)."""
+def _bridge_urlopen_patches(request):
+    """Route opener.open through urllib.request.urlopen (resolved at call time).
+
+    Tests marked ``real_uri_opener`` skip the bridge so they can assert the
+    production handlers (allowlist redirect + SSL context) are wired.
+    """
+    if request.node.get_closest_marker("real_uri_opener"):
+        yield
+        return
     with ExitStack() as stack:
         _bridge(stack)
         yield

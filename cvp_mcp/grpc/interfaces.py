@@ -200,6 +200,10 @@ def grpc_get_vlans(datadict: dict[str, Any], device_id: str) -> dict[str, Any]:
                 logging.debug("switchport membership read: %s", e)
                 warnings.append("switchport_membership_failed")
 
+            # Candidate paths are ordered alternatives, not a cumulative sweep.
+            # A miss on path N then a hit on N+1 is full coverage for this device;
+            # only report path failures when no candidate returned rows.
+            path_failures: list[str] = []
             for vlan_path in vlan_database_paths(device_id):
                 try:
                     vraw = get_device_path_keyed(client, device_id, vlan_path[1:])
@@ -209,14 +213,14 @@ def grpc_get_vlans(datadict: dict[str, Any], device_id: str) -> dict[str, Any]:
                             v["device_id"] = device_id
                             v["_path_hint"] = "/".join(render_path(vlan_path))
                         rows.extend(vrows)
+                        path_failures.clear()
                         break
                 except Exception as e:
-                    # A VLAN path that fails means this sweep did not see the whole
-                    # tree; record it so coverage is not full.
                     logging.debug("vlan path %s: %s", vlan_path, e)
-                    warnings.append(
+                    path_failures.append(
                         f"vlan_path_failed:{'/'.join(render_path(vlan_path))}"
                     )
+            warnings.extend(path_failures)
     except Exception as e:
         logging.error("get_vlans: %s", e)
         warnings.append(str(e))
@@ -346,6 +350,7 @@ def grpc_get_ip_interfaces(datadict: dict[str, Any], device_id: str) -> dict[str
     items: list[dict[str, Any]] = []
     try:
         with GRPCClient(grpcAddr=_cvp_addr(datadict), tokenValue=token) as client:
+            path_failures: list[str] = []
             for ip_path in ip_interface_paths(device_id):
                 try:
                     raw = get_device_path_keyed(client, device_id, ip_path[1:])
@@ -360,12 +365,14 @@ def grpc_get_ip_interfaces(datadict: dict[str, Any], device_id: str) -> dict[str
                         items.extend(found)
                         if dropped:
                             warnings.append(f"ip_interface_rows_skipped:{dropped}")
+                        path_failures.clear()
                         break
                 except Exception as e:
-                    # A candidate path that fails means this sweep did not see
-                    # the whole config tree; record it so coverage is not full.
                     logging.debug("ip path %s: %s", ip_path, e)
-                    warnings.append(f"ip_path_failed:{'/'.join(render_path(ip_path))}")
+                    path_failures.append(
+                        f"ip_path_failed:{'/'.join(render_path(ip_path))}"
+                    )
+            warnings.extend(path_failures)
     except Exception as e:
         logging.error("get_ip_interfaces: %s", e)
         warnings.append(str(e))

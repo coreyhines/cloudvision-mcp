@@ -4,7 +4,7 @@ S6-4: the helper ran the coroutine in a one-worker ThreadPoolExecutor whose
 ``with`` block exit joined the worker (shutdown(wait=True)). When the result
 timeout fired, the TimeoutError propagated only after the orphaned
 ``asyncio.run`` finished, so the bound decided whether to raise but not how
-long the call took. The executor is now shut down without waiting.
+long the call takes. The worker is now a daemon thread with wait_for cancel.
 """
 
 from __future__ import annotations
@@ -27,12 +27,13 @@ def test_timeout_returns_without_joining_orphan(monkeypatch):
         t0 = time.monotonic()
         try:
             config._run_async_in_sync_context(slow())
-        except TimeoutError:
+        except TimeoutError as exc:
+            assert str(exc) == "async_helper_timeout"
             return time.monotonic() - t0
         raise AssertionError("expected TimeoutError")
 
     # Call from inside a coroutine so asyncio.get_running_loop() sees a loop
-    # and the executor path is the one under test.
+    # and the daemon-thread path is the one under test.
     elapsed = asyncio.run(run())
     assert elapsed < 1.5, f"caller blocked {elapsed:.2f}s past the 0.8s bound"
 

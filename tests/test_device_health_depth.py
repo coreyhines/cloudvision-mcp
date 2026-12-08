@@ -163,6 +163,37 @@ def test_sibling_overlays_still_drop_stub_results(builder, key):
     assert obj[key] == {}
 
 
+def test_evpn_fetch_failure_does_not_serve_error_stub():
+    """EVPN used to put the ``_error`` stub in ``object.evpn`` and only warn
+    ``no_evpn_data``, conflating a quiet fabric with a failed query and leaking
+    serial/path/status text into the envelope."""
+    with patch.object(
+        overlay, "_fetch", lambda dd, dev, path, label: (label, {"_error": _LEAKY})
+    ):
+        out = overlay.grpc_get_evpn({"cvp": "cv:443"}, "SN1")
+    assert out["object"]["evpn"] == {}
+    assert "evpn_fetch_failed" in out["warnings"]
+    assert "no_evpn_data" not in out["warnings"]
+    text = repr(out)
+    for leak in ("UNAVAILABLE", "SN-SERIAL-1234", "is not allowed", "_error"):
+        assert leak not in text
+
+
+def test_feature_partial_failure_names_the_failed_subtree():
+    good = {"features_guess": {"enabled": True}, "openconfig_platform": {}}
+
+    def fake(dd, dev, path, label):
+        if label == "openconfig_platform":
+            return label, {"_error": _LEAKY}
+        return label, good[label]
+
+    with patch.object(overlay, "_fetch", fake):
+        out = overlay.grpc_get_features({"cvp": "cv:443"}, "SN1")
+    assert out["object"]["snapshots"] == {"features_guess": {"enabled": True}}
+    assert "feature_subtrees_failed:openconfig_platform" in out["warnings"]
+    assert "UNAVAILABLE" not in repr(out)
+
+
 def test_is_error_stub_only_matches_lone_error_dicts():
     assert overlay._is_error_stub({"_error": "boom"})
     assert not overlay._is_error_stub({"_error": "boom", "status": "Ok"})

@@ -47,6 +47,9 @@ packages = ["cvp_mcp", "cvp_mcp.grpc", "cvp_mcp.members"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "real_uri_opener: exercise uri_fetch._build_opener without the urlopen bridge",
+]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]

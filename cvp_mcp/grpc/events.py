@@ -179,6 +179,16 @@ def grpc_get_cvp_events(
 
     bounds, bounds_warnings = _time_bounds(start_time, end_time)
     warnings.extend(bounds_warnings)
+    if bounds_warnings and bounds is None:
+        # Caller asked for a window; every supplied side failed. Do not fall
+        # open to the whole retained history under coverage="full".
+        return tool_envelope(
+            device_id=dev or None,
+            data_source="resource_api:event.v1",
+            coverage="none",
+            items=[],
+            warnings=warnings,
+        )
     try:
         raw_list = _stream_events(
             channel,
@@ -200,6 +210,9 @@ def grpc_get_cvp_events(
     filtered = filtered[:lim]
     items = [_normalize_event_dict(e) for e in filtered]
     cov = "full" if items else "partial"
+    if bounds_warnings:
+        # One side of the window was dropped; the result is not the requested range.
+        cov = "partial" if items else "none"
     if dev and len(raw_list) >= lim * 4:
         warnings.append("device_filter_may_need_narrower_time_or_filters")
     return tool_envelope(
@@ -246,6 +259,14 @@ def grpc_search_cvp_events(
     bounds, bounds_warnings = _time_bounds(start_time, end_time)
     warnings.extend(bounds_warnings)
     dev = (device_id or "").strip()
+    if bounds_warnings and bounds is None:
+        return tool_envelope(
+            device_id=dev or None,
+            data_source="resource_api:event.v1+client_search",
+            coverage="none",
+            items=[],
+            warnings=warnings,
+        )
     try:
         raw_list = _stream_events(
             channel,
@@ -288,10 +309,13 @@ def grpc_search_cvp_events(
     if len(raw_list) >= max(lim * 50, 500):
         warnings.append("scan_limit_reached_increase_time_filters")
 
+    cov = "full" if matched else "partial"
+    if bounds_warnings:
+        cov = "partial" if matched else "none"
     return tool_envelope(
         device_id=dev or None,
         data_source="resource_api:event.v1+client_search",
-        coverage="full" if matched else "partial",
+        coverage=cov,
         items=matched,
         warnings=warnings,
     )

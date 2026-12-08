@@ -21,6 +21,44 @@ def test_is_uri_host_allowed_blocks_unknown():
     )
 
 
+# With a CVP configured the allowlist is that host alone. A shared CloudVision
+# suffix would otherwise let a bearer token reach any other tenant on
+# *.arista.io / *.cloudvisionportal.com.
+def test_is_uri_host_allowed_blocks_other_tenant_on_shared_suffix():
+    assert not uri_allowlist.is_uri_host_allowed(
+        "https://api.arista.io/v1/resource", "www.cv-staging.corp.arista.io"
+    )
+    assert not uri_allowlist.is_uri_host_allowed(
+        "https://attacker.arista.io/steal", "customer-cvp.arista.io"
+    )
+
+
+def test_is_uri_host_allowed_cvp_host_with_port_and_url_form():
+    assert uri_allowlist.is_uri_host_allowed(
+        "https://www.cv-staging.corp.arista.io:8443/x",
+        "www.cv-staging.corp.arista.io",
+    )
+    assert uri_allowlist.is_uri_host_allowed(
+        "https://www.cv-staging.corp.arista.io/x",
+        "https://www.cv-staging.corp.arista.io:443",
+    )
+
+
+def test_is_uri_host_allowed_cvp_ipv6_literal():
+    assert uri_allowlist.is_uri_host_allowed(
+        "https://[2001:db8::1]/x", "https://[2001:db8::1]"
+    )
+    assert not uri_allowlist.is_uri_host_allowed(
+        "https://[2001:db8::2]/x", "[2001:db8::1]"
+    )
+
+
+def test_is_uri_host_allowed_suffix_trap_rejected():
+    assert not uri_allowlist.is_uri_host_allowed(
+        "https://cvp.example.com.evil.net/x", "cvp.example.com"
+    )
+
+
 def test_fetch_uri_with_bearer_blocks_disallowed_host():
     text, err = uri_fetch.fetch_uri_with_bearer(
         "https://internal.corp/config",

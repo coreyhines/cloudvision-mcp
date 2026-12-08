@@ -61,7 +61,7 @@ and return `{"error": "tool_disabled", "tool": "<group or group.action>"}`.
 
 ### URI fetch allowlist
 
-Config body fetches (`fetch_uri_with_bearer`) only allow HTTPS/HTTP URIs whose host matches the configured `CVP` endpoint or known Arista CloudVision domains (`*.arista.io`, `*.cloudvisionportal.com`). Other hosts are rejected to limit SSRF with the bearer token.
+Config body fetches (`fetch_uri_with_bearer`) only allow HTTPS/HTTP URIs whose host matches the configured `CVP` endpoint. Other hosts are rejected to limit SSRF with the bearer token, including other tenants sharing an Arista CloudVision domain. When `CVP` is unset, the known CVaaS suffixes (`*.arista.io`, `*.cloudvisionportal.com`) are allowed instead.
 
 ### Container notes
 

@@ -12,6 +12,7 @@ import logging
 from cloudvision.Connector.grpc_client import GRPCClient
 
 from cvp_mcp.env import normalize_api_token
+from cvp_mcp.errors import sanitize_warning
 from cvp_mcp.grpc.connector import get, serialize_cloudvision_data
 from cvp_mcp.grpc.models import FlowRecord
 
@@ -30,15 +31,19 @@ _IANA_PROTO = {
 }
 
 
-def conn_get_flow_data(datadict, device_id=None, flow_index=None):
+def conn_get_flow_data(
+    datadict, device_id=None, flow_index=None
+) -> tuple[list[FlowRecord], list[str]]:
     """
     Queries CloudVision analytics for Clover flow records under FLOW_BASE_PATH.
 
     device_id: optional switch serial; filters parsed records to matching node.device.
     flow_index: optional path suffix (e.g. 0 for .../path/0); if unset, queries the parent path.
-    Returns list of FlowRecord dicts.
+    Returns ``(flows, warnings)``: a failed query yields no rows plus a warning code,
+    because an empty list has to stay meaning "the fleet really has no flows".
     """
     all_flows: list[FlowRecord] = []
+    warnings: list[str] = []
     cvp = (datadict.get("cvp") or "").strip()
     if cvp and ":" not in cvp:
         cvp = f"{cvp}:443"
@@ -54,10 +59,11 @@ def conn_get_flow_data(datadict, device_id=None, flow_index=None):
             all_flows = _parse_flow_records(raw)
     except Exception as e:
         logging.error(f"Flow data query error: {e}")
+        warnings.append(sanitize_warning("flow_query_failed", log_exc=e))
 
     if device_id:
         all_flows = [r for r in all_flows if r.get("device_id") == device_id]
-    return all_flows
+    return all_flows, warnings
 
 
 def _safe_int(value, default: int = 0) -> int:

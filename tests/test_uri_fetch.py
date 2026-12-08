@@ -1,10 +1,23 @@
 """Tests for URI allowlist and fetch helpers."""
 
+import json
 from unittest.mock import patch
 
 import pytest
 
 from cvp_mcp.grpc import uri_allowlist, uri_fetch
+
+_STUDIO_URI = "https://cvp.example.com/api/resources/studio/v1/Studio?key.studioId=s1"
+
+
+def _get_json(body: bytes):
+    """Serve ``body`` from the opener and return the helper's decode result."""
+    with patch.object(uri_fetch, "_build_opener") as mock_build:
+        resp = mock_build.return_value.open.return_value.__enter__.return_value
+        resp.read.return_value = body
+        return uri_fetch.get_json_with_bearer(
+            _STUDIO_URI, "token", cvp_endpoint="cvp.example.com"
+        )
 
 
 def test_is_uri_host_allowed_cvp_host():
@@ -61,6 +74,29 @@ def test_is_uri_host_allowed_suffix_trap_rejected():
     )
 
 
+# Every fetch helper below sends `Authorization: Bearer`, so a plaintext URI
+# would put the tenant token on the wire in the clear.
+def test_is_uri_host_allowed_blocks_cleartext_scheme():
+    assert not uri_allowlist.is_uri_host_allowed(
+        "http://cvp.example.com/config/1", "cvp.example.com"
+    )
+    assert not uri_allowlist.is_uri_host_allowed(
+        "http://api.arista.io/v1/resource", None
+    )
+
+
+def test_fetch_uri_with_bearer_refuses_cleartext_to_configured_host():
+    with patch.object(uri_fetch, "_build_opener") as mock_build:
+        text, err = uri_fetch.fetch_uri_with_bearer(
+            "http://cvp.example.com/config/1",
+            "token",
+            cvp_endpoint="cvp.example.com",
+        )
+    assert text is None
+    assert err == "uri_host_not_allowed"
+    mock_build.assert_not_called()
+
+
 def test_fetch_uri_with_bearer_blocks_disallowed_host():
     text, err = uri_fetch.fetch_uri_with_bearer(
         "https://internal.corp/config",
@@ -107,6 +143,75 @@ def test_fetch_uri_with_bearer_refuses_cross_host_redirect():
         )
         is not None
     )
+
+
+def test_get_json_with_bearer_accepts_plain_single_object():
+    body = json.dumps({"result": {"value": {"key": {"studioId": "s1"}}}})
+    obj, err = _get_json(body.encode())
+    assert err is None
+    assert obj["result"]["value"]["key"]["studioId"] == "s1"
+
+
+def test_get_json_with_bearer_accepts_pretty_printed_single_object():
+    body = json.dumps(
+        {"result": {"value": {"key": {"studioId": "s1"}, "displayName": "one"}}},
+        indent=2,
+    )
+    obj, err = _get_json(body.encode())
+    assert err is None
+    assert obj["result"]["value"]["displayName"] == "one"
+
+
+# A keyed GET that answers with NDJSON is the wrong shape for this helper.
+# The line fallback silently keeps only the first object, so the caller would
+# read studio "s1" as the answer for a request that could name either.
+def test_get_json_with_bearer_reports_line_fallback():
+    ndjson = (
+        json.dumps({"result": {"value": {"key": {"studioId": "s1"}}}})
+        + "\n"
+        + json.dumps({"result": {"value": {"key": {"studioId": "s2"}}}})
+    )
+    obj, err = _get_json(ndjson.encode())
+    assert err == "not_a_single_json_object"
+
+
+def test_get_json_with_bearer_reports_second_document_on_later_line():
+    """A second resource's body arriving as its own line is not a first object."""
+    body = (
+        '{"result": {"value": {"studioId": "s1"}}}\n'
+        '{"result": {"value": {"studioId": "s2"}}}'
+    )
+    obj, err = _get_json(body.encode())
+    assert err == "not_a_single_json_object"
+
+
+def test_get_json_with_bearer_reports_ndjson_with_blank_lines_between():
+    body = '{"a": 1}\n\n\n{"b": 2}\n'
+    obj, err = _get_json(body.encode())
+    assert err == "not_a_single_json_object"
+
+
+def test_get_json_with_bearer_reports_ndjson_of_json_arrays():
+    body = '[{"studioId": "s1"}]\n[{"studioId": "s2"}]\n'
+    obj, err = _get_json(body.encode())
+    assert err == "not_a_single_json_object"
+
+
+def test_get_json_with_bearer_still_rejects_unparsable_body():
+    obj, err = _get_json(b"{not json at all")
+    assert obj is None
+    assert err == "invalid_json_response"
+
+
+def test_get_json_with_bearer_reports_xssi_wrapped_multi_line_body():
+    """The `)]}'` XSSI guard leaves a real NDJSON stream underneath."""
+    ndjson = (
+        json.dumps({"result": {"value": {"key": {"studioId": "s1"}}}})
+        + "\n"
+        + json.dumps({"result": {"value": {"key": {"studioId": "s2"}}}})
+    )
+    obj, err = _get_json((")]}'\n" + ndjson).encode())
+    assert err == "not_a_single_json_object"
 
 
 def test_get_ndjson_all_values_last_wins_and_skips_blank():

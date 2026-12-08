@@ -149,7 +149,42 @@ def get_json_with_bearer(
     try:
         obj = json.loads(text)
     except Exception:
-        # Some endpoints can return JSON lines; parse first valid object line.
+        # A pretty-printed object is still one object: one top-level JSON
+        # document spread over several lines parses whole. Two or more top-level
+        # documents — an NDJSON stream, or a first line followed by a corrupted
+        # tail — are a body this keyed helper cannot represent as one value.
+        depth = 0
+        in_string = False
+        escaped = False
+        top_level = 0
+        for ch in text:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+                continue
+            if ch == '"':
+                in_string = True
+            elif ch in "{[":
+                depth += 1
+                if depth == 1:
+                    top_level += 1
+            elif ch in "}]":
+                depth -= 1
+        if top_level > 1:
+            # Returning the first document would answer a keyed GET with some
+            # other resource's body while the caller sees a clean 200.
+            logging.error(
+                "URI fetch: body holds %d top-level JSON documents, not one: %s",
+                top_level,
+                uri,
+            )
+            return None, "not_a_single_json_object"
+        # Some endpoints can return JSON lines; parse the first valid object line.
+        obj = None
         for line in text.splitlines():
             line = line.strip()
             if not line:
@@ -159,7 +194,7 @@ def get_json_with_bearer(
                 break
             except Exception:
                 continue
-        else:
+        if obj is None:
             return None, "invalid_json_response"
     if not isinstance(obj, (dict, list)):
         return None, "unexpected_json_type"

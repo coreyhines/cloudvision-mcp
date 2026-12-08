@@ -34,13 +34,17 @@ def _cvp_hostname(cvp_endpoint: str | None) -> str:
 
 def is_uri_host_allowed(uri: str, cvp_endpoint: str | None) -> bool:
     """
-    Return True when ``uri`` targets the configured CVP host.
+    Return True when ``uri`` targets the configured CVP host over TLS.
 
     Blocks bearer-token fetches to arbitrary third-party or internal URLs. When
     no CVP endpoint is configured, fall back to the known CVaaS suffixes.
+
+    Plaintext ``http://`` is refused even for an allowlisted host: every caller
+    of this check carries ``Authorization: Bearer``, and a tenant token on the
+    wire in the clear is a leak whatever the host name says.
     """
     parsed = urlparse((uri or "").strip())
-    if parsed.scheme not in ("https", "http"):
+    if parsed.scheme != "https":
         return False
     hostname = (parsed.hostname or "").strip().lower()
     if not hostname:

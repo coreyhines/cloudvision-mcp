@@ -26,6 +26,7 @@ from typing import Any
 
 from cvp_mcp.grpc.config import _cvp_https_base
 from cvp_mcp.grpc.envelope import tool_envelope
+from cvp_mcp.grpc.inputs_digest import inputs_sha256
 from cvp_mcp.grpc.resource_write import (
     REQUEST_START_BUILD,
     delete_resource_config,
@@ -1311,6 +1312,11 @@ def _set_adapter_detail_leaf(
         "interface": port,
         f"expected_current_{spec['arg']}": expected,
         f"new_{spec['arg']}": replacement,
+        # Bind the document the dry run read: a concurrent writer that touched
+        # anything between preview and confirm changes the digest, the token
+        # no longer matches, and confirm refuses instead of POSTing this
+        # previewed tree over the newer one.
+        "inputs_sha256": inputs_sha256(document),
     }
     fields: dict[str, Any] = {
         "operation": spec["operation"],
@@ -1321,6 +1327,7 @@ def _set_adapter_detail_leaf(
         "inputs_source_workspace_id": source_workspace,
         f"before_{spec['arg']}": current,
         f"after_{spec['arg']}": replacement,
+        "inputs_sha256": inputs_sha256(document),
         "changed_leaves": 1,
         "changed_leaf_path": leaf_path,
         "posted_at_root": True,

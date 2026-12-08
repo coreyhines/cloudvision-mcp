@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from cvp_mcp.grpc import studios_write
+from cvp_mcp.grpc.inputs_digest import inputs_sha256
 from cvp_mcp.write_access import WRITES_ENV, preview_token
 
 STUDIO_ID = studios_write.ACCESS_INTERFACE_STUDIO_ID
@@ -545,6 +546,7 @@ def test_port_profile_preview_reports_single_leaf_and_no_post():
             "interface": INTERFACE,
             "expected_current_port_profile": "vl 2",
             "new_port_profile": "vl 3",
+            "inputs_sha256": inputs_sha256(document),
         },
     )
     urlopen.assert_not_called()
@@ -622,8 +624,48 @@ def test_description_preview_reports_single_leaf_and_no_post():
             "interface": INTERFACE,
             "expected_current_description": "pi5 - dns",
             "new_description": "pi5 - dns v2",
+            "inputs_sha256": inputs_sha256(document),
         },
     )
+    urlopen.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "row_index",
+    [
+        0,  # the port being written
+        -1,  # a sibling port
+    ],
+)
+def test_leaf_confirm_refuses_when_the_document_changed_since_preview(row_index):
+    """The token binds the previewed digest; a drifted document refuses.
+
+    Without the digest in ``token_args`` the confirm would POST the previewed
+    full tree, silently reverting whatever the concurrent writer changed.
+    """
+    document = _inputs_document()
+    rows = [_inputs_row("", document)]
+    env, _, _ = _set_description(rows)
+    token = _obj(env)["preview_token"]
+
+    drifted = json.loads(json.dumps(document))
+    row = drifted["campus"]["connectedEndpoints"][row_index]
+    row["inputs"]["adapterDetails"]["description"] = "moved by CVP UI"
+    if row_index == 0:
+        # Track the drift so the leaf CAS anchor stays valid (expected ==
+        # current on the drifted tree) and the refusal proves digest binding,
+        # not the ordinary current-value mismatch.
+        env, urlopen, _ = _set_description(
+            [_inputs_row("", drifted)],
+            confirm=True,
+            token=token,
+            expected="moved by CVP UI",
+        )
+    else:
+        env, urlopen, _ = _set_description(
+            [_inputs_row("", drifted)], confirm=True, token=token
+        )
+    assert _code(env) == "preview_required"
     urlopen.assert_not_called()
 
 

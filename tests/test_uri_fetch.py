@@ -282,3 +282,34 @@ def test_get_ndjson_all_values_no_warning_when_keys_are_distinct():
     assert err is None
     assert len(values) == 2
     assert warnings == []
+
+
+def test_post_json_with_bearer_refuses_truncated_body():
+    """A sliced POST response must not parse as a successful ack."""
+    with patch.object(uri_fetch, "_build_opener") as mock_build:
+        resp = mock_build.return_value.open.return_value.__enter__.return_value
+        resp.read.return_value = b"{" + (b"x" * 50)
+        obj, err = uri_fetch.post_json_with_bearer(
+            "https://cvp.example.com/api/resources/studio/v1/InputsConfig",
+            {"key": "k"},
+            "token",
+            cvp_endpoint="cvp.example.com",
+            max_bytes=20,
+        )
+    assert obj is None
+    assert err == "truncated_to_20_bytes"
+
+
+def test_post_raw_with_bearer_refuses_truncated_body():
+    with patch.object(uri_fetch, "_build_opener") as mock_build:
+        resp = mock_build.return_value.open.return_value.__enter__.return_value
+        resp.read.return_value = b"ok" + (b"!" * 50)
+        text, err = uri_fetch.post_raw_with_bearer(
+            "https://cvp.example.com/api/resources/studio/v1/InputsConfig",
+            "{}",
+            "token",
+            cvp_endpoint="cvp.example.com",
+            max_bytes=10,
+        )
+    assert text is None
+    assert err == "truncated_to_10_bytes"

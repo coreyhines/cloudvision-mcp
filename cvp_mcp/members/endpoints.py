@@ -94,9 +94,9 @@ def endpoint_list(
         }
     all_devices: dict = {}
     logging.info("CVP Get All Endpoint Locations")
-    conn_creds = createConnection(datadict)
     warnings: list[str] = []
     try:
+        conn_creds = createConnection(datadict)
         with grpc.secure_channel(datadict["cvp"], conn_creds) as channel:
             seed = seed_endpoint_search_keys(
                 datadict,
@@ -132,8 +132,14 @@ def endpoint_list(
                 "warnings": warnings,
             }
     except Exception as exc:
-        logging.error("Endpoint location pipeline failed: %s", exc)
-        return {"error": f"seed_failed:{exc}", "warnings": warnings}
+        # Same house pattern as endpoint_get: code only on the wire; detail in logs.
+        extra = {"warnings": warnings} if warnings else None
+        return client_error(
+            "endpoint_list_failed",
+            log_exc=exc,
+            context="endpoints.list",
+            extra=extra,
+        )
 
 
 def endpoint_filter(
@@ -162,9 +168,9 @@ def endpoint_filter(
             "this may return a large result set."
         )
     filter_device_id = device_id
-    conn_creds = createConnection(datadict)
     warnings: list[str] = []
     try:
+        conn_creds = createConnection(datadict)
         with grpc.secure_channel(datadict["cvp"], conn_creds) as channel:
             if filter_device_id:
                 serial, _info, resolution_warnings, candidates = (
@@ -225,8 +231,13 @@ def endpoint_filter(
                 "warnings": warnings,
             }
     except Exception as exc:
-        logging.error("Filtered endpoint location pipeline failed: %s", exc)
-        return {"error": f"seed_failed:{exc}", "warnings": warnings}
+        extra = {"warnings": warnings} if warnings else None
+        return client_error(
+            "endpoint_filter_failed",
+            log_exc=exc,
+            context="endpoints.filter",
+            extra=extra,
+        )
 
 
 def members() -> dict[str, MemberSpec]:

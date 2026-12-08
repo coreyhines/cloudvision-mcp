@@ -31,6 +31,8 @@ _MODULES = {
 _FAILURES: tuple[tuple[str, str, str, tuple[Any, ...]], ...] = (
     ("inventory", "inventory_list", "inventory_list_failed", ()),
     ("endpoints", "endpoint_get", "endpoint_get_failed", ("10.0.2.2",)),
+    ("endpoints", "endpoint_list", "endpoint_list_failed", ()),
+    ("endpoints", "endpoint_filter", "endpoint_filter_failed", ()),
     ("probes", "probes_list", "probe_list_failed", ()),
     ("probes", "probes_get", "probe_status_failed", ()),
     ("compliance", "compliance_bugs", "compliance_bugs_failed", ()),

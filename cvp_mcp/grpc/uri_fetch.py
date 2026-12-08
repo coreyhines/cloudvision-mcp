@@ -350,7 +350,9 @@ def post_json_with_bearer(
         return None, "uri_post_failed"
 
     if len(raw) > max_bytes:
-        raw = raw[:max_bytes]
+        # Match GET: a truncated POST body is not a trustworthy ack. Silent
+        # slicing used to let a write confirm path treat a partial response as OK.
+        return None, f"truncated_to_{max_bytes}_bytes"
     try:
         obj = json.loads(raw.decode("utf-8", errors="replace"))
     except Exception:
@@ -404,7 +406,7 @@ def post_raw_with_bearer(
         return None, "uri_post_failed"
 
     if len(raw) > max_bytes:
-        raw = raw[:max_bytes]
+        return None, f"truncated_to_{max_bytes}_bytes"
     return raw.decode("utf-8", errors="replace"), None
 
 
@@ -445,19 +447,33 @@ async def post_json_many_with_bearer_async(
     async def _one(session: aiohttp.ClientSession, idx: int, payload: Any):
         async with sem:
             try:
-                async with session.post(uri.strip(), json=payload, ssl=ssl_ctx) as resp:
+                # POSTs to the Resource API do not need redirects; following one
+                # would reintroduce the cross-host bearer hop the sync opener
+                # already refuses. aiohttp strips Authorization on cross-origin
+                # redirects, but refusing is clearer and matches the sync path.
+                async with session.post(
+                    uri.strip(),
+                    json=payload,
+                    ssl=ssl_ctx,
+                    allow_redirects=False,
+                ) as resp:
+                    if resp.status in (301, 302, 303, 307, 308):
+                        errors.append("http_error:redirect_refused")
+                        return idx, None
                     if resp.status >= 400:
                         errors.append(f"http_error:{resp.status}")
                         return idx, None
                     text = await resp.text()
                     if len(text.encode("utf-8", errors="ignore")) > max_bytes:
-                        text = text[:max_bytes]
+                        errors.append(f"truncated_to_{max_bytes}_bytes")
+                        return idx, None
                     obj = json.loads(text)
                     if isinstance(obj, (dict, list)):
                         return idx, obj
                     return idx, None
             except Exception as e:
                 logging.debug("POST async item %s failed: %s", idx, e)
+                errors.append("uri_post_failed")
                 return idx, None
 
     try:

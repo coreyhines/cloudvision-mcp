@@ -60,3 +60,57 @@ def test_parse_does_not_report_the_id_as_the_name():
     """name == vlan_id is the symptom that started this; treat it as unnamed."""
     rows = parse_vlan_database({"10": {"name": "10"}})
     assert rows[0]["name"] == ""
+
+
+def test_membership_read_failure_does_not_lose_vlan_rows(monkeypatch):
+    """A port-membership (switchIntfConfig) failure must not abort the VLAN query.
+
+    The VLAN list is the primary payload; membership is decoration. When the
+    membership read raises, the vlan-database paths must still be reached.
+    """
+    from unittest.mock import MagicMock, patch
+
+    from cvp_mcp.grpc import interfaces as _interfaces
+
+    vlan_rows = {"2": {"name": "2", "configuredName": "wired-lan"}}
+    probed = []
+
+    def _keyed(_client, _device_id, path_elts):
+        tail = [p for p in path_elts if isinstance(p, str)]
+        probed.append("/".join(tail))
+        if "switchIntfConfig" in tail:
+            raise RuntimeError("UNAVAILABLE: sysdb timeout")
+        return dict(vlan_rows)
+
+    with patch.object(_interfaces, "GRPCClient", MagicMock()):
+        with patch.object(_interfaces, "get_device_path_keyed", side_effect=_keyed):
+            result = _interfaces.grpc_get_vlans({"cvp": "cv:443"}, "SN1")
+
+    # The membership read failed but the VLAN database still returned rows.
+    assert any(r.get("vlan_id") == "2" for r in result["items"])
+    assert any("vlanStatus" in p or "vlanConfig" in p for p in probed)
+    assert any(w == "switchport_membership_failed" for w in result["warnings"])
+
+
+def test_reports_partial_when_a_vlan_path_fails():
+    """A VLAN candidate path that raises means the sweep was cut short."""
+    from unittest.mock import MagicMock, patch
+
+    from cvp_mcp.grpc import interfaces as _interfaces
+
+    calls = {"n": 0}
+
+    def _keyed(_client, _device_id, path_elts):
+        tail = [p for p in path_elts if isinstance(p, str)]
+        if "switchIntfConfig" in tail:
+            return {}
+        calls["n"] += 1
+        # Every VLAN database candidate path fails.
+        raise RuntimeError("UNAVAILABLE: sysdb timeout")
+
+    with patch.object(_interfaces, "GRPCClient", MagicMock()):
+        with patch.object(_interfaces, "get_device_path_keyed", side_effect=_keyed):
+            result = _interfaces.grpc_get_vlans({"cvp": "cv:443"}, "SN1")
+
+    assert result["coverage"] == "partial"
+    assert any(w.startswith("vlan_path_failed:") for w in result["warnings"])

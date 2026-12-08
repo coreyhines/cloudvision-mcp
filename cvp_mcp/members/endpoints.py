@@ -7,6 +7,7 @@ import logging
 import grpc
 
 from cvp_mcp.env import cvp_credentials_missing_reasons, env_datadict_from_os
+from cvp_mcp.errors import client_error
 from cvp_mcp.grouped_tool import MemberSpec
 from cvp_mcp.grpc.device_resolve import (
     resolve_device_to_serial,
@@ -23,6 +24,16 @@ from cvp_mcp.grpc.inventory import grpc_one_inventory_serial
 from cvp_mcp.grpc.utils import createConnection
 
 
+def _device_serial(device: dict) -> str | None:
+    """Resolved serial for a location entry, or None when it carries none.
+
+    A location keyed on interface/vlan without a resolved attachment is a legal
+    wire shape (the proto fields are optional), so ``device_id`` can be absent.
+    Read it the same defensive way ``endpoint_location_matches_filters`` does.
+    """
+    return (device.get("device_id") or {}).get("value")
+
+
 def _endpoint_search_queries(search_term: str) -> list[str]:
     """Try a resolved IP before the raw endpoint search term."""
     normalized = (search_term or "").strip()
@@ -37,22 +48,35 @@ def _endpoint_search_queries(search_term: str) -> list[str]:
 def endpoint_get(search_term: str) -> dict:
     """Return endpoint locations matching a MAC, IP, or hostname."""
     datadict = env_datadict_from_os()
+    credential_warnings = cvp_credentials_missing_reasons(datadict)
+    if credential_warnings:
+        return {
+            "error": "missing_cloudvision_credentials",
+            "warnings": credential_warnings,
+        }
     all_devices: dict = {}
     all_endpoints: list = []
     logging.info("CVP Get Endpoint Location")
-    conn_creds = createConnection(datadict)
-    with grpc.secure_channel(datadict["cvp"], conn_creds) as channel:
-        for query in _endpoint_search_queries(search_term):
-            all_endpoints = grpc_one_endpoint_location(channel, query)
-            if all_endpoints:
-                break
-        for endpoint in all_endpoints:
-            for device in endpoint["location_list"]:
-                serial_number = device["device_id"]["value"]
-                if serial_number not in all_devices:
-                    all_devices[serial_number] = grpc_one_inventory_serial(
-                        channel, serial_number
-                    )
+    try:
+        conn_creds = createConnection(datadict)
+        with grpc.secure_channel(datadict["cvp"], conn_creds) as channel:
+            for query in _endpoint_search_queries(search_term):
+                all_endpoints = grpc_one_endpoint_location(channel, query)
+                if all_endpoints:
+                    break
+            for endpoint in all_endpoints:
+                for device in endpoint["location_list"]:
+                    serial_number = _device_serial(device)
+                    if serial_number and serial_number not in all_devices:
+                        all_devices[serial_number] = grpc_one_inventory_serial(
+                            channel, serial_number
+                        )
+    except Exception as exc:
+        return client_error(
+            "endpoint_get_failed",
+            log_exc=exc,
+            context="endpoints.get",
+        )
     return {"devices": all_devices, "endpoints": all_endpoints}
 
 
@@ -90,8 +114,8 @@ def endpoint_list(
             all_endpoints = lookup["endpoints"]
             for endpoint in all_endpoints:
                 for device in endpoint["location_list"]:
-                    serial_number = device["device_id"]["value"]
-                    if serial_number not in all_devices:
+                    serial_number = _device_serial(device)
+                    if serial_number and serial_number not in all_devices:
                         all_devices[serial_number] = grpc_one_inventory_serial(
                             channel, serial_number
                         )
@@ -183,8 +207,8 @@ def endpoint_filter(
             ]
             for endpoint in all_endpoints:
                 for device in endpoint["location_list"]:
-                    serial_number = device["device_id"]["value"]
-                    if serial_number not in all_devices:
+                    serial_number = _device_serial(device)
+                    if serial_number and serial_number not in all_devices:
                         all_devices[serial_number] = grpc_one_inventory_serial(
                             channel, serial_number
                         )

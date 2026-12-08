@@ -42,6 +42,25 @@ def test_falls_back_to_serial_prefixed_path_when_stripped_is_empty():
     assert calls == [["Sysdb", "environment"], ["SN1", "Sysdb", "environment"]]
 
 
+def test_falls_back_to_serial_prefixed_path_when_stripped_raises():
+    """A stripped-form failure must not propagate; the as-given form is tried."""
+    calls = []
+
+    def fake_get(_client, _dataset, path_elts):
+        calls.append(list(path_elts))
+        if path_elts[0] != "SN1":
+            raise RuntimeError("UNAVAILABLE: resource exhausted")
+        return {"got": "data"}
+
+    with patch.object(connector, "get_device_path", side_effect=fake_get):
+        result = connector.get_device_path_either(
+            MagicMock(), "SN1", ["SN1", "Sysdb", "environment"]
+        )
+
+    assert result == {"got": "data"}
+    assert calls == [["Sysdb", "environment"], ["SN1", "Sysdb", "environment"]]
+
+
 def test_path_without_leading_serial_is_queried_once_as_given():
     calls = []
 

@@ -247,6 +247,15 @@ def test_read_accepts_the_tag_query_field_alias():
 
 
 def test_read_duplicate_rows_are_ambiguous():
+    """The resolver's ``>1`` branch, reached through a pre-deduped mock.
+
+    ``_resource_dedupe_key`` keys AssignedTags by ``(studioId, workspaceId)``,
+    so the real NDJSON helper collapses two rows sharing a key to one before
+    this code runs; the collapse is reported as ``ndjson_dedupe_collapse``.
+    ``test_uri_fetch.test_get_ndjson_all_values_reports_same_key_collapse``
+    pins that boundary. This test keeps the resolver branch honest for a row
+    shape the dedupe cannot collapse, so it feeds the helper's output directly.
+    """
     rows = [_tag_row(), _tag_row(query="device:dup")]
     with _mocked(tags=rows):
         env = studio_tags.get_cvp_studio_assigned_tags(DATADICT, STUDIO_ID, WORKSPACE)
@@ -440,6 +449,13 @@ def test_assign_refuses_when_tags_read_fails():
 
 
 def test_assign_refuses_ambiguous_rows():
+    """Same pre-deduped mock as the read test; assign must refuse either way.
+
+    A wire-level same-key duplicate never reaches the resolver, so the CAS
+    falls through to last-wins on both read and compare, which is
+    self-consistent. This pins the branch for a row shape dedupe cannot
+    collapse, where refusing is the only safe answer.
+    """
     with _mocked(tags=[_tag_row(), _tag_row(query="device:dup")]) as mocks:
         env = _assign()
     assert _code(env) == "assigned_tags_ambiguous"

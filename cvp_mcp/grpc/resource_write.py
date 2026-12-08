@@ -17,7 +17,7 @@ import urllib.request
 from typing import Any
 
 from cvp_mcp.grpc.uri_allowlist import is_uri_host_allowed
-from cvp_mcp.grpc.uri_fetch import post_json_with_bearer
+from cvp_mcp.grpc.uri_fetch import delete_opener, post_json_with_bearer
 
 # Exact resource paths this helper may write. No query string, no prefixes.
 # Spec: docs/studios-phase2-spec.md, "Path allowlist (exact)". Anything absent
@@ -236,8 +236,9 @@ def delete_resource_config(
         method="DELETE",
     )
     ctx = ssl.create_default_context(cafile=cafile if cafile else None)
+    opener = delete_opener(cvp_endpoint, ctx)
     try:
-        with urllib.request.urlopen(req, context=ctx, timeout=_TIMEOUT_SEC) as resp:
+        with opener.open(req, timeout=_TIMEOUT_SEC) as resp:
             raw = resp.read(_MAX_BYTES + 1)
     except urllib.error.HTTPError as e:
         logging.error("resource_write: DELETE HTTP error %s", e.code)

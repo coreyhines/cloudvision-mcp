@@ -20,8 +20,11 @@ def grpc_all_bug_exposure(channel):
     # print(list(stub.GetAll(get_all_req, timeout=RPC_TIMEOUT)), file=sys.stderr)
     for bug in stub.GetAll(get_all_req, timeout=RPC_TIMEOUT):
         try:
-            # Check to make sure the device is valid
-            if bug.value.key.device_id != "127.0.0.1":
+            # Check to make sure the device is valid. device_id is a
+            # google.protobuf StringValue wrapper, so compare its payload, not
+            # the wrapper object (comparing the wrapper to a str is always true,
+            # which made this filter dead and let the 127.0.0.1 sentinel through).
+            if bug.value.key.device_id.value != "127.0.0.1":
                 match bug.value.highest_bug_exposure:
                     case models.HIGHEST_EXPOSURE_HIGH:
                         highest_bug = "High"

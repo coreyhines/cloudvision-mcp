@@ -10,7 +10,11 @@ from cloudvision.Connector.codec import Wildcard
 from cloudvision.Connector.grpc_client import GRPCClient
 
 from cvp_mcp.env import normalize_api_token
-from cvp_mcp.grpc.connector import get, get_device_path, serialize_cloudvision_data
+from cvp_mcp.grpc.connector import (
+    get,
+    get_device_path_either,
+    serialize_cloudvision_data,
+)
 
 
 def _grpc_addr(datadict: dict[str, Any]) -> str:
@@ -213,31 +217,34 @@ def connector_fetch_running_config_text(
     if not device_id:
         return None, tried, ["missing_device_id"]
 
+    # The Query already scopes dataset.name to the serial, so a path that
+    # repeats it as its first element returns zero keys. Same de-prefixed shape
+    # interfaces.py, overlay.py and routing.py moved to in f67f2f0.
     device_paths: list[tuple[str, list]] = [
         # Telemetry Browser: /Config/running/lines (linked list of line maps, not one string)
         (
             "device:Config/running/lines",
-            [device_id, "Config", "running", "lines"],
+            ["Config", "running", "lines"],
         ),
         # Many CVP/EOS versions require a wildcard here so Get returns all line entries.
         (
             "device:Config/running/lines/*",
-            [device_id, "Config", "running", "lines", Wildcard()],
+            ["Config", "running", "lines", Wildcard()],
         ),
-        ("device:Sysdb/config", [device_id, "Sysdb", "config", Wildcard()]),
-        ("device:Sysdb/archive", [device_id, "Sysdb", "archive", Wildcard()]),
-        ("device:Sysdb/boot", [device_id, "Sysdb", "boot", Wildcard()]),
-        ("device:Sysdb/devicemgr", [device_id, "Sysdb", "devicemgr", Wildcard()]),
+        ("device:Sysdb/config", ["Sysdb", "config", Wildcard()]),
+        ("device:Sysdb/archive", ["Sysdb", "archive", Wildcard()]),
+        ("device:Sysdb/boot", ["Sysdb", "boot", Wildcard()]),
+        ("device:Sysdb/devicemgr", ["Sysdb", "devicemgr", Wildcard()]),
         (
             "device:Sysdb/agents",
-            [device_id, "Sysdb", "agents", Wildcard()],
+            ["Sysdb", "agents", Wildcard()],
         ),
-        ("device:Smash/cli", [device_id, "Smash", "cli", Wildcard()]),
+        ("device:Smash/cli", ["Smash", "cli", Wildcard()]),
         (
             "device:Smash/management",
-            [device_id, "Smash", "management", Wildcard()],
+            ["Smash", "management", Wildcard()],
         ),
-        ("device:Smash/nvram", [device_id, "Smash", "nvram", Wildcard()]),
+        ("device:Smash/nvram", ["Smash", "nvram", Wildcard()]),
     ]
 
     analytics_paths: list[tuple[str, list]] = [
@@ -263,7 +270,7 @@ def connector_fetch_running_config_text(
                 tried.append(label)
                 try:
                     raw = serialize_cloudvision_data(
-                        get_device_path(client, device_id, path)
+                        get_device_path_either(client, device_id, path)
                     )
                     found = _process_raw_for_config(raw, label)
                     if found:

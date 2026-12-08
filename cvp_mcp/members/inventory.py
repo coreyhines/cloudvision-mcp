@@ -62,9 +62,16 @@ def inventory_get(device_id: str) -> dict:
 def inventory_list() -> dict:
     """Return all EOS switches and devices in CloudVision inventory."""
     datadict = env_datadict_from_os()
-    conn_creds = createConnection(datadict)
-    with grpc.secure_channel(datadict["cvp"], conn_creds) as channel:
-        active, inactive = grpc_all_inventory(channel, exclude_access_points=True)
+    try:
+        conn_creds = createConnection(datadict)
+        with grpc.secure_channel(datadict["cvp"], conn_creds) as channel:
+            active, inactive = grpc_all_inventory(channel, exclude_access_points=True)
+    except Exception as exc:
+        return client_error(
+            "inventory_list_failed",
+            log_exc=exc,
+            context="inventory.list",
+        )
     return {
         "streaming_active": active,
         "streaming_inactive": inactive,

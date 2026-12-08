@@ -137,10 +137,15 @@ def parse_vlan_database(vlan_map: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def flatten_nested_device_map(
-    raw: dict[str, Any], max_depth: int = 6
+    raw: dict[str, Any], max_depth: int = 1
 ) -> dict[str, Any]:
     """
     Connector sometimes returns one top-level key (wildcard expansion). Unwrap shallowly.
+
+    Only one wrapper level is stripped. A second single key names the entity
+    itself — one prefix in a RIB, one sensor, one instance — and no key or arity
+    rule separates it from a wrapper level, so descending into it consumes the
+    entity's name and deletes the row that was named by it.
     """
     cur: Any = raw
     depth = 0

@@ -2,9 +2,30 @@
 from unittest.mock import MagicMock, patch
 
 import grpc
+from google.protobuf.wrappers_pb2 import Int32Value, StringValue
 
-from cvp_mcp.grpc import endpoint
+from cvp_mcp.grpc import endpoint, utils
 from cvp_mcp.members import endpoints as endpoint_members
+
+
+def test_convert_protobuf_value_unwraps_well_known_wrappers():
+    """A StringValue/Int32Value must yield its payload, not the text repr.
+
+    The endpoint identifier path calls convert_protobuf_value on a StringValue
+    with no field descriptor; falling through to str(value) leaked
+    ``value: "x"\\n`` into MAC/IP/hostname, breaking exact matching and dedupe.
+    """
+    sv = StringValue()
+    sv.value = "10.1.1.5"
+    assert utils.convert_protobuf_value(sv) == "10.1.1.5"
+
+    iv = Int32Value()
+    iv.value = 7
+    assert utils.convert_protobuf_value(iv) == 7
+
+    # Scalars still pass through untouched.
+    assert utils.convert_protobuf_value("plain") == "plain"
+    assert utils.convert_protobuf_value(3) == 3
 
 
 class _FakeRpcError(grpc.RpcError):
@@ -193,6 +214,113 @@ def test_get_cvp_all_endpoint_locations_pipeline(monkeypatch):
     assert out["seed_stats"]["unique_search_keys"] == 1
     assert out["seed_stats"]["getsome_hits"] == 1
     assert "SN1" in out["devices"]
+
+
+def test_endpoint_list_survives_location_without_device_id(monkeypatch):
+    """A location keyed on interface/vlan with no device_id must not crash the call."""
+    monkeypatch.setattr(
+        endpoint_members,
+        "env_datadict_from_os",
+        lambda: {"cvp": "h:443", "cvtoken": "t"},
+    )
+    monkeypatch.setattr(endpoint_members, "createConnection", lambda d: MagicMock())
+
+    fake_channel = MagicMock()
+    fake_channel.__enter__ = lambda s: fake_channel
+    fake_channel.__exit__ = lambda *a: False
+
+    orphan_loc = {"interface": {"value": "Ethernet6"}, "vlan_id": {"value": 2}}
+    resolved_loc = {
+        "device_id": {"value": "SN1"},
+        "interface": {"value": "Ethernet7"},
+        "vlan_id": {"value": 3},
+    }
+
+    with patch(
+        "cvp_mcp.members.endpoints.grpc.secure_channel", return_value=fake_channel
+    ):
+        with patch(
+            "cvp_mcp.members.endpoints.seed_endpoint_search_keys",
+            return_value={
+                "search_keys": ["10.0.2.2"],
+                "seed_stats": {
+                    "switches_scanned": 1,
+                    "lldp_neighbor_rows": 1,
+                    "unique_search_keys": 1,
+                },
+                "warnings": [],
+            },
+        ):
+            with patch(
+                "cvp_mcp.members.endpoints.grpc_endpoints_for_search_keys",
+                return_value={
+                    "endpoints": [
+                        {
+                            "hostname": "pi5",
+                            "mac_address": "2c:cf:67:e1:da:fc",
+                            "ip_address": "10.0.2.2",
+                            "location_list": [orphan_loc, resolved_loc],
+                        }
+                    ],
+                    "hits": 1,
+                    "misses": 0,
+                    "warnings": [],
+                    "method": "getsome",
+                },
+            ):
+                with patch(
+                    "cvp_mcp.members.endpoints.grpc_one_inventory_serial",
+                    return_value={"serial_number": "SN1", "hostname": "720xp-24"},
+                ):
+                    out = endpoint_members.endpoint_list()
+
+    assert "error" not in out
+    assert out["endpoints"][0]["location_list"] == [orphan_loc, resolved_loc]
+    assert list(out["devices"]) == ["SN1"]
+
+
+def test_endpoint_get_survives_location_without_device_id(monkeypatch):
+    """endpoint_get must not raise the whole call on a device_id-less location."""
+    monkeypatch.setattr(
+        endpoint_members,
+        "env_datadict_from_os",
+        lambda: {"cvp": "h:443", "cvtoken": "t"},
+    )
+    monkeypatch.setattr(endpoint_members, "createConnection", lambda d: MagicMock())
+
+    fake_channel = MagicMock()
+    fake_channel.__enter__ = lambda s: fake_channel
+    fake_channel.__exit__ = lambda *a: False
+
+    orphan_loc = {"interface": {"value": "Ethernet6"}, "vlan_id": {"value": 2}}
+    resolved_loc = {
+        "device_id": {"value": "SN1"},
+        "interface": {"value": "Ethernet7"},
+        "vlan_id": {"value": 3},
+    }
+
+    with patch(
+        "cvp_mcp.members.endpoints.grpc.secure_channel", return_value=fake_channel
+    ):
+        with patch(
+            "cvp_mcp.members.endpoints.grpc_one_endpoint_location",
+            return_value=[
+                {
+                    "hostname": "pi5",
+                    "mac_address": "2c:cf:67:e1:da:fc",
+                    "ip_address": "10.0.2.2",
+                    "location_list": [orphan_loc, resolved_loc],
+                }
+            ],
+        ):
+            with patch(
+                "cvp_mcp.members.endpoints.grpc_one_inventory_serial",
+                return_value={"serial_number": "SN1", "hostname": "720xp-24"},
+            ):
+                out = endpoint_members.endpoint_get("10.0.2.2")
+
+    assert "error" not in out
+    assert list(out["devices"]) == ["SN1"]
 
 
 def test_get_cvp_all_endpoint_locations_missing_credentials(monkeypatch):

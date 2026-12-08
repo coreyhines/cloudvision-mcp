@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from cvp_mcp.grpc import studios_write
+from cvp_mcp.grpc.inputs_digest import inputs_sha256
 from cvp_mcp.write_access import WRITES_ENV, preview_token
 
 STUDIO_ID = studios_write.ACCESS_INTERFACE_STUDIO_ID
@@ -32,7 +33,7 @@ def _writes_on(monkeypatch):
 # --- fixtures / fakes -------------------------------------------------------
 
 
-def _inputs_document(description="pi5 - dns", extra_rows=0):
+def _inputs_document(description="pi5 - dns", extra_rows=0, port_profiles=None):
     """Root Inputs tree shaped like the live capture (fixture row nested)."""
     rows = [
         {
@@ -56,7 +57,10 @@ def _inputs_document(description="pi5 - dns", extra_rows=0):
             "tags": {"query": f"interface:Ethernet19@{DEVICE}"},
         }
     )
-    return {"campus": {"connectedEndpoints": rows}}
+    document = {"campus": {"connectedEndpoints": rows}}
+    if port_profiles is not None:
+        document["campus"]["portProfiles"] = port_profiles
+    return document
 
 
 def _inputs_row(workspace_id, document):
@@ -322,6 +326,41 @@ def test_create_refuses_without_credentials():
     mocks["urlopen"].assert_not_called()
 
 
+def test_create_strips_padded_display_name_and_description():
+    """Padded text must not land in stored CVP config (S2-3)."""
+    with _mocked() as mocks:
+        env = studios_write.create_cvp_workspace(
+            DATADICT, WORKSPACE, "  mcp test  ", "  padded desc  "
+        )
+    obj = _obj(env)
+    assert obj["outcome"] == "preview"
+    assert obj["request_body"] == {
+        "key": {"workspaceId": WORKSPACE},
+        "displayName": "mcp test",
+        "description": "padded desc",
+    }
+    # The preview token covers the stripped values, so a confirm with the
+    # padded originals cannot match it.
+    assert obj["preview_token"] == preview_token(
+        "create_cvp_workspace",
+        {
+            "workspace_id": WORKSPACE,
+            "display_name": "mcp test",
+            "description": "padded desc",
+        },
+    )
+    mocks["urlopen"].assert_not_called()
+
+
+@pytest.mark.parametrize("display_name", ["", "   ", "\t\n "])
+def test_create_refuses_blank_display_name_before_any_http(display_name):
+    with _mocked() as mocks:
+        env = studios_write.create_cvp_workspace(DATADICT, WORKSPACE, display_name)
+    assert _code(env) == "invalid_display_name"
+    mocks["workspace_get"].assert_not_called()
+    mocks["urlopen"].assert_not_called()
+
+
 # --- delete -----------------------------------------------------------------
 
 
@@ -517,9 +556,15 @@ def _set_port_profile(inputs, expected="vl 2", new="vl 3", confirm=False, token=
 
 # --- port profile CAS -------------------------------------------------------
 
+_PROFILE_FIXTURES = [
+    {"name": "vl 2", "mode": "access", "parentProfile": None},
+    {"name": "vl 3", "mode": "access", "parentProfile": None},
+]
+
 
 def test_port_profile_preview_reports_single_leaf_and_no_post():
-    env, urlopen, _ = _set_port_profile([_inputs_row("", _inputs_document())])
+    document = _inputs_document(port_profiles=_PROFILE_FIXTURES)
+    env, urlopen, _ = _set_port_profile([_inputs_row("", document)])
     obj = _obj(env)
     assert obj["outcome"] == "preview"
     assert obj["operation"] == "set_port_profile"
@@ -536,6 +581,7 @@ def test_port_profile_preview_reports_single_leaf_and_no_post():
             "interface": INTERFACE,
             "expected_current_port_profile": "vl 2",
             "new_port_profile": "vl 3",
+            "inputs_sha256": inputs_sha256(document),
         },
     )
     urlopen.assert_not_called()
@@ -543,7 +589,7 @@ def test_port_profile_preview_reports_single_leaf_and_no_post():
 
 def test_port_profile_confirm_moves_only_that_leaf():
     """The VLAN moves and every sibling leaf is copied through untouched."""
-    document = _inputs_document()
+    document = _inputs_document(port_profiles=_PROFILE_FIXTURES)
     rows = [_inputs_row("", document)]
     env, _, _ = _set_port_profile(rows)
     token = _obj(env)["preview_token"]
@@ -560,7 +606,8 @@ def test_port_profile_confirm_moves_only_that_leaf():
 
 def test_port_profile_cas_mismatch_refuses_without_post():
     env, urlopen, _ = _set_port_profile(
-        [_inputs_row("", _inputs_document())], expected="vl 9"
+        [_inputs_row("", _inputs_document(port_profiles=_PROFILE_FIXTURES))],
+        expected="vl 9",
     )
     assert _code(env) == "current_port_profile_mismatch"
     details = _obj(env)["error"]["details"]
@@ -569,9 +616,21 @@ def test_port_profile_cas_mismatch_refuses_without_post():
     urlopen.assert_not_called()
 
 
+@pytest.mark.parametrize("new", ["vl-does-not-exist", ""])
+def test_port_profile_rejects_a_name_not_defined_in_the_studio(new):
+    """The schema promises the profile exists; a ghost name breaks inheritance."""
+    document = _inputs_document(port_profiles=_PROFILE_FIXTURES)
+    env, urlopen, _ = _set_port_profile([_inputs_row("", document)], new=new)
+    assert _code(env) == "port_profile_not_found"
+    details = _obj(env)["error"]["details"]
+    assert details["new_port_profile"] == new
+    assert details["known_port_profiles"] == ["vl 2", "vl 3"]
+    urlopen.assert_not_called()
+
+
 def test_port_profile_token_is_not_interchangeable_with_description():
     """A description token must not authorize a port-profile write."""
-    rows = [_inputs_row("", _inputs_document())]
+    rows = [_inputs_row("", _inputs_document(port_profiles=_PROFILE_FIXTURES))]
     desc_env, _, _ = _set_description(rows)
     env, urlopen, _ = _set_port_profile(
         rows, confirm=True, token=_obj(desc_env)["preview_token"]
@@ -600,8 +659,48 @@ def test_description_preview_reports_single_leaf_and_no_post():
             "interface": INTERFACE,
             "expected_current_description": "pi5 - dns",
             "new_description": "pi5 - dns v2",
+            "inputs_sha256": inputs_sha256(document),
         },
     )
+    urlopen.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "row_index",
+    [
+        0,  # the port being written
+        -1,  # a sibling port
+    ],
+)
+def test_leaf_confirm_refuses_when_the_document_changed_since_preview(row_index):
+    """The token binds the previewed digest; a drifted document refuses.
+
+    Without the digest in ``token_args`` the confirm would POST the previewed
+    full tree, silently reverting whatever the concurrent writer changed.
+    """
+    document = _inputs_document()
+    rows = [_inputs_row("", document)]
+    env, _, _ = _set_description(rows)
+    token = _obj(env)["preview_token"]
+
+    drifted = json.loads(json.dumps(document))
+    row = drifted["campus"]["connectedEndpoints"][row_index]
+    row["inputs"]["adapterDetails"]["description"] = "moved by CVP UI"
+    if row_index == 0:
+        # Track the drift so the leaf CAS anchor stays valid (expected ==
+        # current on the drifted tree) and the refusal proves digest binding,
+        # not the ordinary current-value mismatch.
+        env, urlopen, _ = _set_description(
+            [_inputs_row("", drifted)],
+            confirm=True,
+            token=token,
+            expected="moved by CVP UI",
+        )
+    else:
+        env, urlopen, _ = _set_description(
+            [_inputs_row("", drifted)], confirm=True, token=token
+        )
+    assert _code(env) == "preview_required"
     urlopen.assert_not_called()
 
 
@@ -956,9 +1055,9 @@ def test_load_root_inputs_missing_studio_is_unresolved():
 # --- trunk VLAN list CAS ----------------------------------------------------
 
 
-def _trunk_document(vlans="3,10"):
+def _trunk_document(vlans="3,10", profiles=None):
     """A trunk row like 720xp-24 Ethernet26 (strongpod), plus a sibling."""
-    document = _inputs_document()
+    document = _inputs_document(port_profiles=profiles)
     row = document["campus"]["connectedEndpoints"][0]["inputs"]["adapterDetails"]
     row["mode"] = "trunk"
     row["portProfile"] = "trunk"
@@ -1046,8 +1145,14 @@ def test_trunk_vlans_accepts_ranges():
 
 
 def test_trunk_vlans_token_is_not_interchangeable_with_port_profile():
-    rows = [_inputs_row("", _trunk_document())]
+    rows = [
+        _inputs_row(
+            "",
+            _trunk_document(profiles=[{"name": "vl 3", "mode": "access"}]),
+        )
+    ]
     pp_env, _, _ = _set_port_profile(rows, expected="trunk", new="vl 3")
+    assert _obj(pp_env)["outcome"] == "preview"
     env, urlopen, _ = _set_trunk_vlans(
         rows, confirm=True, token=_obj(pp_env)["preview_token"]
     )

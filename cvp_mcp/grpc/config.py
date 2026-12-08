@@ -56,13 +56,31 @@ def _dedupe_device_keys(*candidates: str) -> list[str]:
 
 
 def _run_async_in_sync_context(coro: Coroutine[Any, Any, _T]) -> _T:
-    """Run ``coro`` from sync code when an event loop may already be running (e.g. MCP)."""
+    """Run ``coro`` from sync code when an event loop may already be running (e.g. MCP).
+
+    The worker thread is a daemon so a hung coroutine cannot outlive the
+    process. On timeout the thread is left orphaned rather than joined:
+    ``shutdown(wait=True)`` would block until the coroutine finishes, which
+    made the timeout bound only decide whether to raise, not how long the
+    call takes. aiohttp 3.x cancels in-flight tasks when its loop closes, so
+    the orphan's own network timeouts still release its connections.
+    """
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result(timeout=RPC_TIMEOUT * 4)
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(asyncio.run, coro)
+    try:
+        return future.result(timeout=RPC_TIMEOUT * 4)
+    except concurrent.futures.TimeoutError:
+        logging.error(
+            "async helper exceeded %ds; orphaning the worker thread",
+            RPC_TIMEOUT * 4,
+        )
+        raise
+    finally:
+        pool.shutdown(wait=False)
 
 
 def _cvp_https_base(cvp: str) -> str:
@@ -293,13 +311,22 @@ def grpc_get_device_config(
     dev_type = device_facts.get("device_type")
     query_configstatus = device_type_supports_running_config(dev_type)
 
+    # configstatus Summary/Configuration are keyed by the CloudVision serial.
+    # The caller may have passed a hostname, FQDN, or system MAC (the member
+    # schema advertises all four forms); the resolution chain above already
+    # found the serial, so key the RPCs by it and keep the raw input for the
+    # envelope.
+    configstatus_device_id = (device_facts.get("serial_number") or device_id).strip()
+
     summary_obj: dict[str, Any] = {}
     designed_uri, running_uri = "", ""
 
     if query_configstatus:
         try:
             sreq = cs.SummaryRequest(
-                key=cm.SummaryKey(device_id=wrappers.StringValue(value=device_id))
+                key=cm.SummaryKey(
+                    device_id=wrappers.StringValue(value=configstatus_device_id)
+                )
             )
             sresp = summary_stub.GetOne(sreq, timeout=RPC_TIMEOUT)
             if sresp and sresp.HasField("value"):
@@ -315,7 +342,7 @@ def grpc_get_device_config(
             ):
                 creq = cs.ConfigurationRequest(
                     key=cm.ConfigKey(
-                        device_id=wrappers.StringValue(value=device_id),
+                        device_id=wrappers.StringValue(value=configstatus_device_id),
                         type=cfg_type,
                     )
                 )

@@ -119,7 +119,11 @@ Example line:
    `ndjson_skip_invalid_line`.
 5. Yield `row = obj.get("result", {}).get("value")`. Skip if `value` is missing. Do **not**
    require `displayName`.
-6. Dedupe by resource key (`studioId`+`workspaceId` or equivalent): **last occurrence wins**.
+6. Dedupe by resource key (`studioId`+`workspaceId` or equivalent): **last occurrence wins**,
+   and append `ndjson_dedupe_collapse:<n>` to `warnings` for the replaced rows. The collapse is a
+   warning, never an incompleteness marker: last-wins is the answer. It must not be silent, because
+   a keyed Resource API makes `key` the row identity, so a reader whose contract is "this is
+   everything" cannot otherwise tell a replaced row from a single one.
 7. Do **not** call `get_json_with_bearer` for `/all` (first-line / first-object fallback).
    Use `get_ndjson_all_values_with_bearer` (default / studios callers: `max_bytes=96_000_000`).
 8. Unit fixtures: blank trailing line; value without `displayName`; two lines same `studioId`

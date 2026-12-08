@@ -27,6 +27,47 @@ def _check_uri_allowed(uri: str, cvp_endpoint: str | None) -> str | None:
     return None
 
 
+class _AllowlistRedirect(urllib.request.HTTPRedirectHandler):
+    """Re-check the host allowlist on every redirect hop.
+
+    urllib follows redirects transparently, and a 30x from an allowlisted CVP
+    host would otherwise carry the ``Authorization`` header to any host —
+    including one the initial allowlist would have rejected. Re-check the
+    scheme+host of each hop and refuse when it is not allowlisted.
+    """
+
+    def __init__(self, cvp_endpoint: str | None):
+        self._cvp_endpoint = cvp_endpoint
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_uri_host_allowed(newurl, self._cvp_endpoint):
+            logging.error(
+                "URI fetch redirect blocked (host not allowlisted): %s", newurl
+            )
+            raise urllib.error.HTTPError(
+                newurl, code, "redirect target host not allowlisted", headers, fp
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_opener(
+    cvp_endpoint: str | None, ctx: ssl.SSLContext
+) -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ctx),
+        _AllowlistRedirect(cvp_endpoint),
+    )
+
+
+# The DELETE write path resolves this name so the test bridge can route it
+# through a patched urllib.request.urlopen, same as the fetch helpers.
+delete_opener = _build_opener
+
+# Restored reference for the test bridge in tests/conftest.py, which routes
+# opener.open back through a patched urllib.request.urlopen.
+_orig_build_opener = _build_opener
+
+
 def fetch_uri_with_bearer(
     uri: str,
     bearer_token: str,
@@ -54,8 +95,9 @@ def fetch_uri_with_bearer(
         method="GET",
     )
     ctx = ssl.create_default_context(cafile=cafile if cafile else None)
+    opener = _build_opener(cvp_endpoint, ctx)
     try:
-        with urllib.request.urlopen(req, context=ctx, timeout=timeout_sec) as resp:
+        with opener.open(req, timeout=timeout_sec) as resp:
             data = resp.read(max_bytes + 1)
     except urllib.error.HTTPError as e:
         logging.error("URI fetch HTTP error: %s %s", e.code, uri)
@@ -250,8 +292,9 @@ def post_json_with_bearer(
         method="POST",
     )
     ctx = ssl.create_default_context(cafile=cafile if cafile else None)
+    opener = _build_opener(cvp_endpoint, ctx)
     try:
-        with urllib.request.urlopen(req, context=ctx, timeout=timeout_sec) as resp:
+        with opener.open(req, timeout=timeout_sec) as resp:
             raw = resp.read(max_bytes + 1)
     except urllib.error.HTTPError as e:
         logging.error("POST HTTP error: %s %s", e.code, uri)
@@ -303,8 +346,9 @@ def post_raw_with_bearer(
         method="POST",
     )
     ctx = ssl.create_default_context(cafile=cafile if cafile else None)
+    opener = _build_opener(cvp_endpoint, ctx)
     try:
-        with urllib.request.urlopen(req, context=ctx, timeout=timeout_sec) as resp:
+        with opener.open(req, timeout=timeout_sec) as resp:
             raw = resp.read(max_bytes + 1)
     except urllib.error.HTTPError as e:
         logging.error("POST HTTP error: %s %s", e.code, uri)

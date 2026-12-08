@@ -2,6 +2,8 @@
 
 from unittest.mock import patch
 
+import pytest
+
 from cvp_mcp.grpc import uri_allowlist, uri_fetch
 
 
@@ -70,7 +72,8 @@ def test_fetch_uri_with_bearer_blocks_disallowed_host():
 
 
 def test_fetch_uri_with_bearer_allows_cvp_host():
-    with patch("urllib.request.urlopen") as mock_open:
+    with patch.object(uri_fetch, "_build_opener") as mock_build:
+        mock_open = mock_build.return_value.open
         mock_resp = mock_open.return_value.__enter__.return_value
         mock_resp.read.return_value = b"config text"
         text, err = uri_fetch.fetch_uri_with_bearer(
@@ -82,6 +85,30 @@ def test_fetch_uri_with_bearer_allows_cvp_host():
     assert text == "config text"
 
 
+def test_fetch_uri_with_bearer_refuses_cross_host_redirect():
+    """A 30x from the CVP host must not carry the bearer to another host.
+
+    urllib follows redirects transparently; the guarded redirect handler
+    re-checks the allowlist per hop and refuses a disallowed target.
+    """
+    from urllib.error import HTTPError
+
+    handler = uri_fetch._AllowlistRedirect("cvp.example.com")
+    req = uri_fetch.urllib.request.Request("https://cvp.example.com/config/1")
+    with pytest.raises(HTTPError) as excinfo:
+        handler.redirect_request(
+            req, None, 302, "Found", {}, "https://evil.example.net/steal"
+        )
+    assert excinfo.value.code == 302
+    # Same-host redirect passes through to the default handler behavior.
+    assert (
+        handler.redirect_request(
+            req, None, 302, "Found", {}, "https://cvp.example.com/config/2"
+        )
+        is not None
+    )
+
+
 def test_get_ndjson_all_values_last_wins_and_skips_blank():
     ndjson = (
         '{"result":{"value":{"key":{"studioId":"a","workspaceId":""},"displayName":"one"}}}\n'
@@ -90,7 +117,8 @@ def test_get_ndjson_all_values_last_wins_and_skips_blank():
         "not-json\n"
         '{"result":{"value":{"key":{"studioId":"b","workspaceId":""},"displayName":"b"}}}\n'
     )
-    with patch("urllib.request.urlopen") as mock_open:
+    with patch.object(uri_fetch, "_build_opener") as mock_build:
+        mock_open = mock_build.return_value.open
         mock_resp = mock_open.return_value.__enter__.return_value
         mock_resp.read.return_value = ndjson.encode()
         values, err, warnings = uri_fetch.get_ndjson_all_values_with_bearer(

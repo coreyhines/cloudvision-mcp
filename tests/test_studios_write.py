@@ -326,6 +326,41 @@ def test_create_refuses_without_credentials():
     mocks["urlopen"].assert_not_called()
 
 
+def test_create_strips_padded_display_name_and_description():
+    """Padded text must not land in stored CVP config (S2-3)."""
+    with _mocked() as mocks:
+        env = studios_write.create_cvp_workspace(
+            DATADICT, WORKSPACE, "  mcp test  ", "  padded desc  "
+        )
+    obj = _obj(env)
+    assert obj["outcome"] == "preview"
+    assert obj["request_body"] == {
+        "key": {"workspaceId": WORKSPACE},
+        "displayName": "mcp test",
+        "description": "padded desc",
+    }
+    # The preview token covers the stripped values, so a confirm with the
+    # padded originals cannot match it.
+    assert obj["preview_token"] == preview_token(
+        "create_cvp_workspace",
+        {
+            "workspace_id": WORKSPACE,
+            "display_name": "mcp test",
+            "description": "padded desc",
+        },
+    )
+    mocks["urlopen"].assert_not_called()
+
+
+@pytest.mark.parametrize("display_name", ["", "   ", "\t\n "])
+def test_create_refuses_blank_display_name_before_any_http(display_name):
+    with _mocked() as mocks:
+        env = studios_write.create_cvp_workspace(DATADICT, WORKSPACE, display_name)
+    assert _code(env) == "invalid_display_name"
+    mocks["workspace_get"].assert_not_called()
+    mocks["urlopen"].assert_not_called()
+
+
 # --- delete -----------------------------------------------------------------
 
 

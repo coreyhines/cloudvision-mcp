@@ -477,6 +477,20 @@ def create_cvp_workspace(
             workspace_id=workspace or None,
         )
 
+    # display_name is required and both fields land in stored CVP config; strip
+    # them so padded text is not persisted, and refuse a name that is empty
+    # after stripping (a required field cannot be blank).
+    display_name = (display_name or "").strip()
+    description = (description or "").strip()
+    if not display_name:
+        return _refused(
+            tool,
+            _WORKSPACE_SOURCE,
+            "invalid_display_name",
+            "display_name is required and must not be blank.",
+            workspace_id=workspace,
+        )
+
     _, _, missing = _credentials(datadict)
     if missing:
         return _refused(

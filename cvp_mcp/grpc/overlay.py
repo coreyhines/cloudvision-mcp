@@ -66,6 +66,17 @@ def _fetch(
         return label, {"_error": str(e)}
 
 
+def _is_error_stub(value: Any) -> bool:
+    """True when :func:`_fetch` signalled failure instead of returning readings.
+
+    ``_fetch`` marks a failed subtree with a lone ``_error`` key. Serving that
+    stub as a sensor reading would tell a caller a subtree had no data where in
+    fact the query failed, and the stub text carries the serial and internal
+    dataset path.
+    """
+    return isinstance(value, dict) and len(value) == 1 and "_error" in value
+
+
 def grpc_get_features(datadict: dict[str, Any], device_id: str) -> dict[str, Any]:
     device_id = (device_id or "").strip()
     if not device_id:
@@ -89,7 +100,7 @@ def grpc_get_features(datadict: dict[str, Any], device_id: str) -> dict[str, Any
         ),
     ):
         _, data = _fetch(datadict, device_id, path, label)
-        if data and not (len(data) == 1 and "_error" in data):
+        if data and not _is_error_stub(data):
             snapshots[label] = data
     if not snapshots:
         warnings.append("no_feature_paths_returned_data")
@@ -119,7 +130,7 @@ def grpc_get_evpn(datadict: dict[str, Any], device_id: str) -> dict[str, Any]:
         [device_id, "Sysdb", "evpn", Wildcard()],
         "evpn",
     )
-    if not data or (isinstance(data, dict) and set(data.keys()) <= {"_error"}):
+    if not data or _is_error_stub(data):
         warnings.append("no_evpn_data")
     return tool_envelope(
         device_id=device_id,
@@ -149,7 +160,7 @@ def grpc_get_vxlan(datadict: dict[str, Any], device_id: str) -> dict[str, Any]:
     for path in paths:
         _, data = _fetch(datadict, device_id, list(path), "vxlan")
         key = "/".join(str(p) for p in path)
-        if data and "_error" not in data:
+        if data and not _is_error_stub(data):
             merged[key] = data
     if not merged:
         warnings.append("no_vxlan_data")
@@ -174,12 +185,18 @@ def grpc_get_system_health(datadict: dict[str, Any], device_id: str) -> dict[str
         )
     warnings: list[str] = []
     parts: dict[str, Any] = {}
+    failed: list[str] = []
     for label, path in health_paths(device_id):
         _, data = _fetch(datadict, device_id, path, label)
+        if _is_error_stub(data):
+            failed.append(label)
+            continue
         parts[label] = data
-    if all(
-        isinstance(v, dict) and v.get("_error") and len(v) == 1 for v in parts.values()
-    ):
+    if failed:
+        # Names only: the stub text carries the serial, the internal dataset
+        # path, and the raw gRPC status.
+        warnings.append(f"system_health_subtrees_failed:{','.join(failed)}")
+    if not parts:
         warnings.append("no_system_health_data")
     return tool_envelope(
         device_id=device_id,

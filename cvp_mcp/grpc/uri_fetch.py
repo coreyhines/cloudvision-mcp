@@ -233,7 +233,9 @@ def get_ndjson_all_values_with_bearer(
 
     Parses **all** lines (not first-object-only). Skips blank lines and invalid
     JSON lines. Dedupes by ``value.key`` (or common id fields): last occurrence
-    wins. Returns ``(values, error, warnings)``.
+    wins, and the collapse is reported as ``ndjson_dedupe_collapse:<count>`` so
+    a caller reading "this is everything" can see rows were replaced.
+    Returns ``(values, error, warnings)``.
     """
     warnings: list[str] = []
     text, err = fetch_uri_with_bearer(
@@ -261,6 +263,7 @@ def get_ndjson_all_values_with_bearer(
     by_key: dict[str, dict[str, Any]] = {}
     no_key: list[dict[str, Any]] = []
     invalid_lines = 0
+    collapsed = 0
 
     for line in body.splitlines():
         line = line.strip()
@@ -286,10 +289,18 @@ def get_ndjson_all_values_with_bearer(
             continue
         if dedupe not in by_key:
             ordered_keys.append(dedupe)
+        elif dedupe in by_key:
+            # Last occurrence wins, which the Resource API treats as an update
+            # to the same resource. Report it anyway: a caller whose whole
+            # contract is "this is everything" cannot otherwise tell a stream
+            # that replaced a row from one that only ever had one.
+            collapsed += 1
         by_key[dedupe] = value
 
     if invalid_lines:
         warnings.append(f"ndjson_skip_invalid_line:{invalid_lines}")
+    if collapsed:
+        warnings.append(f"ndjson_dedupe_collapse:{collapsed}")
 
     values = [by_key[k] for k in ordered_keys] + no_key
     return values, None, warnings

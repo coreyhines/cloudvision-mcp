@@ -237,3 +237,48 @@ def test_get_ndjson_all_values_last_wins_and_skips_blank():
     assert values[0]["displayName"] == "two"
     assert values[1]["displayName"] == "b"
     assert any(w.startswith("ndjson_skip_invalid_line") for w in warnings)
+    # The same-key repeat collapsed here; the warning names it.
+    assert "ndjson_dedupe_collapse:1" in warnings
+
+
+def test_get_ndjson_all_values_reports_same_key_collapse():
+    """Last-wins is specified, but the replacement is reported, not silent.
+
+    A same-key repeat is an update to one resource, so the helper still returns
+    one row. Without ``ndjson_dedupe_collapse`` a caller reading "this is
+    everything" cannot tell a replaced row from a single one.
+    """
+    ndjson = (
+        '{"result":{"value":{"key":{"studioId":"a","workspaceId":""},"query":"one"}}}\n'
+        '{"result":{"value":{"key":{"studioId":"a","workspaceId":""},"query":"two"}}}\n'
+    )
+    with patch.object(uri_fetch, "_build_opener") as mock_build:
+        resp = mock_build.return_value.open.return_value.__enter__.return_value
+        resp.read.return_value = ndjson.encode()
+        values, err, warnings = uri_fetch.get_ndjson_all_values_with_bearer(
+            "https://cvp.example.com/api/resources/studio/v1/AssignedTags/all",
+            "token",
+            cvp_endpoint="cvp.example.com",
+        )
+    assert err is None
+    assert values == [{"key": {"studioId": "a", "workspaceId": ""}, "query": "two"}]
+    assert warnings == ["ndjson_dedupe_collapse:1"]
+
+
+def test_get_ndjson_all_values_no_warning_when_keys_are_distinct():
+    """An overlay + mainline pair are different resources and stay silent."""
+    ndjson = (
+        '{"result":{"value":{"key":{"studioId":"a","workspaceId":""},"query":"main"}}}\n'
+        '{"result":{"value":{"key":{"studioId":"a","workspaceId":"ws-1"},"query":"draft"}}}\n'
+    )
+    with patch.object(uri_fetch, "_build_opener") as mock_build:
+        resp = mock_build.return_value.open.return_value.__enter__.return_value
+        resp.read.return_value = ndjson.encode()
+        values, err, warnings = uri_fetch.get_ndjson_all_values_with_bearer(
+            "https://cvp.example.com/api/resources/studio/v1/AssignedTags/all",
+            "token",
+            cvp_endpoint="cvp.example.com",
+        )
+    assert err is None
+    assert len(values) == 2
+    assert warnings == []

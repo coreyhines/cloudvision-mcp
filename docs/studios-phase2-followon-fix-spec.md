@@ -43,7 +43,7 @@ Otherwise do **not** synthesize `query=""`.
 | complete 200, 0 rows for this studio+workspace | **0** | `coverage="full"`, `items: [{studio_id, workspace_id, query: ""}]`, **no** `assigned_tags_unavailable` |
 | complete 200, 1 row with a recognized query field (`query` / `tagQuery` / `tag_query`) | 1 | `coverage="full"`, that `query` |
 | complete 200, 1 row with **no** recognized query field | 1 | `coverage="none"` (GET warning; assign `assigned_tags_read_failed`). A present row with a missing field is not “unassigned”. |
-| complete 200, >1 row | >1 | `coverage="none"`, warning `assigned_tags_ambiguous` (assign must refuse) |
+| complete 200, >1 row for this candidate | >1 | `coverage="none"`, warning `assigned_tags_ambiguous` (assign must refuse). Reserved: `key` is the row identity, so a same-key repeat collapses in the NDJSON helper (last wins + `ndjson_dedupe_collapse:<n>`) and never reaches the resolver. Reachable only from a row shape dedupe cannot collapse; `tests/test_studio_tags.py` feeds that shape through the mocked helper, `tests/test_uri_fetch.py` pins the wire-level collapse. |
 
 Split this in `_fetch_assigned_tags`, not only in the GET wrapper. Assign calls that helper.
 
@@ -143,7 +143,7 @@ AssignedTags (`tests/test_studio_tags.py`):
 - Empty body / `empty_response` still `assigned_tags_unavailable`. Keep `test_read_empty_stream_is_unavailable`.
 - HTTP 404 on `/all` still `assigned_tags_unavailable`; assign refuses. Keep `test_read_404_is_unavailable_and_invents_nothing`.
 - Matching row with no query field → not synthesized `""`.
-- GET `>1` row → coverage none + `assigned_tags_ambiguous`; assign refuses (`test_assign_refuses_ambiguous_rows` already covers assign).
+- GET `>1` row → coverage none + `assigned_tags_ambiguous`; assign refuses (`test_assign_refuses_ambiguous_rows` already covers assign). Both tests mock the NDJSON helper to a pre-deduped row list, because the real helper cannot emit this shape; the helper's own collapse behavior is pinned in `tests/test_uri_fetch.py`.
 - Assign C with expected `""` and new `"device:X"` → preview then one POST. Split `""` **out** of `test_assign_requires_expected_current_query`.
 - `expected_current_query=None` / omitted still `expected_current_query_required`, no HTTP.
 - Assign C with expected `"device:X"` when current is `""` → `current_query_mismatch`, no POST.

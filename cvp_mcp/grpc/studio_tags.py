@@ -295,6 +295,16 @@ def _resolve_assigned_query(
         if not matches:
             continue
         if len(matches) > 1:
+            # Not reachable from the wire today: ``_resource_dedupe_key`` keys
+            # AssignedTags rows by ``(studioId, workspaceId)``, so two rows for
+            # this candidate collapse inside the NDJSON helper before they ever
+            # reach here. The branch is kept because the row shape it guards
+            # against is a documented requirement
+            # (docs/studios-phase2-followon-fix-spec.md:46) and it is the only
+            # thing standing between a future non-keyed row shape and a silent
+            # pick of one of several rows. The helper now reports the collapse
+            # as ``ndjson_dedupe_collapse:<n>``; that warning is not an
+            # incompleteness marker, since last-wins is the specified answer.
             return None, "ambiguous", warnings, len(matches)
         query = matches[0]["query"]
         if query is None:

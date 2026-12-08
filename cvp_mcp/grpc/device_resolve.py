@@ -66,6 +66,7 @@ def _device_matches_query(device: SwitchInfo, query_l: str) -> bool:
     serial = (device.get("serial_number") or "").strip().lower()
     hostname = (device.get("hostname") or "").strip().lower()
     fqdn = (device.get("fqdn") or "").strip().lower()
+    domain = (device.get("domain_name") or "").strip().lower()
     mac = (device.get("system_mac") or "").strip().lower()
     if query_l in {serial, hostname, fqdn}:
         return True
@@ -73,11 +74,12 @@ def _device_matches_query(device: SwitchInfo, query_l: str) -> bool:
         return True
     if hostname and (hostname == query_l or hostname.startswith(f"{query_l}.")):
         return True
-    if fqdn and (
-        fqdn == query_l
-        or fqdn.startswith(f"{query_l}.")
-        or query_l.startswith(f"{hostname}.")
-    ):
+    if fqdn and (fqdn == query_l or fqdn.startswith(f"{query_l}.")):
+        return True
+    # Accept a short-form "<hostname>.<domain>" query only when the suffix is the
+    # device's own domain, so "<hostname>.evil.test" is not mistaken for this
+    # device's FQDN.
+    if hostname and domain and query_l == f"{hostname}.{domain}":
         return True
     return False
 

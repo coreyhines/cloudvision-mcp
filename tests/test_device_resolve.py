@@ -85,6 +85,32 @@ def test_resolve_fqdn_uses_short_hostname():
     assert candidates == []
 
 
+def test_device_matches_query_rejects_bogus_domain():
+    """A query that only shares the device's hostname prefix must not match."""
+    assert device_resolve._device_matches_query(_PHYSICAL, "720xp-24") is True
+    assert (
+        device_resolve._device_matches_query(_PHYSICAL, "720xp-24.example.com") is True
+    )
+    assert (
+        device_resolve._device_matches_query(_PHYSICAL, "720xp-24.wrong.test") is False
+    )
+    assert (
+        device_resolve._device_matches_query(
+            _PHYSICAL, "720xp-24.evil.example.com.attacker"
+        )
+        is False
+    )
+
+
+def test_device_matches_query_accepts_own_fqdn_and_prefix():
+    """The exact FQDN and a leading-label prefix of it still match."""
+    assert (
+        device_resolve._device_matches_query(_PHYSICAL, "720xp-24.example.com") is True
+    )
+    # A leading label of the FQDN (short form) still matches the FQDN prefix.
+    assert device_resolve._device_matches_query(_PHYSICAL, "720xp-24") is True
+
+
 def test_resolve_unknown_device():
     channel = MagicMock()
     with patch.object(device_resolve, "grpc_one_inventory_serial", return_value=None):

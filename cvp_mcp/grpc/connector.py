@@ -97,9 +97,16 @@ def get_device_path_either(client, device_id: str, pathElts: list):
     """
     stripped = list(pathElts[1:]) if pathElts and pathElts[0] == device_id else None
     if stripped:
-        result = get_device_path(client, device_id, stripped)
-        if result:
-            return result
+        try:
+            result = get_device_path(client, device_id, stripped)
+        except Exception as e:
+            # The de-prefixed form failing is not evidence the path is wrong;
+            # fall through to the as-given form rather than propagating and
+            # reporting the whole query as empty.
+            logging.debug("get_device_path_either stripped form failed: %s", e)
+        else:
+            if result:
+                return result
     return get_device_path(client, device_id, list(pathElts))
 
 

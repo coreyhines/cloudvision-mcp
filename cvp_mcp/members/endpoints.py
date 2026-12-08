@@ -24,6 +24,16 @@ from cvp_mcp.grpc.inventory import grpc_one_inventory_serial
 from cvp_mcp.grpc.utils import createConnection
 
 
+def _device_serial(device: dict) -> str | None:
+    """Resolved serial for a location entry, or None when it carries none.
+
+    A location keyed on interface/vlan without a resolved attachment is a legal
+    wire shape (the proto fields are optional), so ``device_id`` can be absent.
+    Read it the same defensive way ``endpoint_location_matches_filters`` does.
+    """
+    return (device.get("device_id") or {}).get("value")
+
+
 def _endpoint_search_queries(search_term: str) -> list[str]:
     """Try a resolved IP before the raw endpoint search term."""
     normalized = (search_term or "").strip()
@@ -56,8 +66,8 @@ def endpoint_get(search_term: str) -> dict:
                     break
             for endpoint in all_endpoints:
                 for device in endpoint["location_list"]:
-                    serial_number = device["device_id"]["value"]
-                    if serial_number not in all_devices:
+                    serial_number = _device_serial(device)
+                    if serial_number and serial_number not in all_devices:
                         all_devices[serial_number] = grpc_one_inventory_serial(
                             channel, serial_number
                         )
@@ -104,8 +114,8 @@ def endpoint_list(
             all_endpoints = lookup["endpoints"]
             for endpoint in all_endpoints:
                 for device in endpoint["location_list"]:
-                    serial_number = device["device_id"]["value"]
-                    if serial_number not in all_devices:
+                    serial_number = _device_serial(device)
+                    if serial_number and serial_number not in all_devices:
                         all_devices[serial_number] = grpc_one_inventory_serial(
                             channel, serial_number
                         )
@@ -197,8 +207,8 @@ def endpoint_filter(
             ]
             for endpoint in all_endpoints:
                 for device in endpoint["location_list"]:
-                    serial_number = device["device_id"]["value"]
-                    if serial_number not in all_devices:
+                    serial_number = _device_serial(device)
+                    if serial_number and serial_number not in all_devices:
                         all_devices[serial_number] = grpc_one_inventory_serial(
                             channel, serial_number
                         )

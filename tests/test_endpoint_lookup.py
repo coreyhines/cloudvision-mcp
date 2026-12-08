@@ -2,9 +2,30 @@
 from unittest.mock import MagicMock, patch
 
 import grpc
+from google.protobuf.wrappers_pb2 import Int32Value, StringValue
 
-from cvp_mcp.grpc import endpoint
+from cvp_mcp.grpc import endpoint, utils
 from cvp_mcp.members import endpoints as endpoint_members
+
+
+def test_convert_protobuf_value_unwraps_well_known_wrappers():
+    """A StringValue/Int32Value must yield its payload, not the text repr.
+
+    The endpoint identifier path calls convert_protobuf_value on a StringValue
+    with no field descriptor; falling through to str(value) leaked
+    ``value: "x"\\n`` into MAC/IP/hostname, breaking exact matching and dedupe.
+    """
+    sv = StringValue()
+    sv.value = "10.1.1.5"
+    assert utils.convert_protobuf_value(sv) == "10.1.1.5"
+
+    iv = Int32Value()
+    iv.value = 7
+    assert utils.convert_protobuf_value(iv) == 7
+
+    # Scalars still pass through untouched.
+    assert utils.convert_protobuf_value("plain") == "plain"
+    assert utils.convert_protobuf_value(3) == 3
 
 
 class _FakeRpcError(grpc.RpcError):

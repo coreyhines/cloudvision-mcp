@@ -269,6 +269,18 @@ def serialize_arista_protobuf(pb_obj, max_depth=10, current_depth=0):
     return result
 
 
+def _is_protobuf_wrapper(value) -> bool:
+    """True for google.protobuf well-known wrapper messages (StringValue, ...).
+
+    These are single-field protobuf messages whose only field is ``value``.
+    """
+    descriptor = getattr(value, "DESCRIPTOR", None)
+    if descriptor is None or not hasattr(value, "ListFields"):
+        return False
+    fields = getattr(descriptor, "fields", ())
+    return len(fields) == 1 and fields[0].name == "value"
+
+
 def convert_protobuf_value(value, field_descriptor=None):
     """Convert protobuf values to JSON-serializable types, preserving enum names"""
 
@@ -293,5 +305,14 @@ def convert_protobuf_value(value, field_descriptor=None):
         return value.decode("utf-8", errors="replace")
     elif hasattr(value, "seconds") and hasattr(value, "nanos"):  # Timestamp
         return {"seconds": value.seconds, "nanos": value.nanos}
+    elif _is_protobuf_wrapper(value):
+        # google.protobuf well-known wrapper types (StringValue, Int32Value, ...)
+        # are single-field messages whose only field is ``value``. Without this
+        # branch they fall through to str(value) and leak the text repr
+        # (``value: "x"\n``) into MAC/IP/hostname, breaking matching and dedupe.
+        inner = value.value
+        if isinstance(inner, (str, int, float, bool)):
+            return inner
+        return str(inner) if inner is not None else ""
     else:
         return str(value)

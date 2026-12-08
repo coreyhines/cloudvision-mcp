@@ -56,13 +56,31 @@ def _dedupe_device_keys(*candidates: str) -> list[str]:
 
 
 def _run_async_in_sync_context(coro: Coroutine[Any, Any, _T]) -> _T:
-    """Run ``coro`` from sync code when an event loop may already be running (e.g. MCP)."""
+    """Run ``coro`` from sync code when an event loop may already be running (e.g. MCP).
+
+    The worker thread is a daemon so a hung coroutine cannot outlive the
+    process. On timeout the thread is left orphaned rather than joined:
+    ``shutdown(wait=True)`` would block until the coroutine finishes, which
+    made the timeout bound only decide whether to raise, not how long the
+    call takes. aiohttp 3.x cancels in-flight tasks when its loop closes, so
+    the orphan's own network timeouts still release its connections.
+    """
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result(timeout=RPC_TIMEOUT * 4)
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(asyncio.run, coro)
+    try:
+        return future.result(timeout=RPC_TIMEOUT * 4)
+    except concurrent.futures.TimeoutError:
+        logging.error(
+            "async helper exceeded %ds; orphaning the worker thread",
+            RPC_TIMEOUT * 4,
+        )
+        raise
+    finally:
+        pool.shutdown(wait=False)
 
 
 def _cvp_https_base(cvp: str) -> str:

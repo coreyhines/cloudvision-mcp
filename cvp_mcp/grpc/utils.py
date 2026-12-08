@@ -51,6 +51,31 @@ def datetime_to_readable_format(dt, format_type="full"):
     return dt.strftime(formats.get(format_type, formats["full"]))
 
 
+def _date_and_models_to_readable(date_and_models):
+    """
+    Render a DateAndModels field. The date lives in a nested Timestamp, and the
+    wrapper message has no ToDatetime of its own. An unset date reads as unknown
+    rather than the proto3 epoch default (1970-01-01).
+    """
+    if date_and_models is None or not date_and_models.HasField("date"):
+        return ""
+    return datetime_to_readable_format(date_and_models.date.ToDatetime(), "with_day")
+
+
+def _timestamp_to_readable(timestamp):
+    """Render an optional Timestamp field, or "" when the field is unset."""
+    if timestamp is None:
+        return ""
+    return datetime_to_readable_format(timestamp.ToDatetime(), "with_day")
+
+
+def _software_end_of_support(software_eol):
+    """Render software_eol.end_of_support, or "" when the Timestamp is unset."""
+    if software_eol is None or not software_eol.HasField("end_of_support"):
+        return ""
+    return _timestamp_to_readable(software_eol.end_of_support)
+
+
 def createConnection(datadict):
     # datadict = get_env_vars()
     token = normalize_api_token(datadict.get("cvtoken"))
@@ -129,30 +154,24 @@ def convert_response_to_device_lifecycle(device) -> DeviceLifecycleSummary:
     try:
         _sw = DeviceSoftwareEoL(
             version=device.value.software_eol.version.value,
-            end_of_support=datetime_to_readable_format(
-                device.value.software_eol.end_of_support.ToDatetime(), "with_day"
-            ),
+            end_of_support=_software_end_of_support(device.value.software_eol),
         )
     except Exception:
         _sw = DeviceSoftwareEoL(version="", end_of_support="")
     logging.debug(f"SW: {_sw}")
     try:
         _hw = DeviceHardwareEoL(
-            end_of_life=datetime_to_readable_format(
-                device.value.hardware_lifecycle_summary.end_of_life.ToDatetime(),
-                "with_day",
+            end_of_life=_date_and_models_to_readable(
+                device.value.hardware_lifecycle_summary.end_of_life
             ),
-            end_of_sale=datetime_to_readable_format(
-                device.value.hardware_lifecycle_summary.end_of_sale.ToDatetime(),
-                "with_day",
+            end_of_sale=_date_and_models_to_readable(
+                device.value.hardware_lifecycle_summary.end_of_sale
             ),
-            end_of_tac_support=datetime_to_readable_format(
-                device.value.hardware_lifecycle_summary.end_of_tag_support.ToDatetime(),
-                "with_day",
+            end_of_tac_support=_date_and_models_to_readable(
+                device.value.hardware_lifecycle_summary.end_of_tac_support
             ),
-            end_of_hardware_rma_request=datetime_to_readable_format(
-                device.value.hardware_lifecycle_summary.end_of_hardware_rma_request.ToDatetime(),
-                "with_day",
+            end_of_hardware_rma_requests=_date_and_models_to_readable(
+                device.value.hardware_lifecycle_summary.end_of_hardware_rma_requests
             ),
         )
     except Exception:
@@ -160,7 +179,7 @@ def convert_response_to_device_lifecycle(device) -> DeviceLifecycleSummary:
             end_of_life="",
             end_of_sale="",
             end_of_tac_support="",
-            end_of_hardware_rma_request="",
+            end_of_hardware_rma_requests="",
         )
     _device = DeviceLifecycleSummary(
         serial_number=device.value.key.device_id.value,

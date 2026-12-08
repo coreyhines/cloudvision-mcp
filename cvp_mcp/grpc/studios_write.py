@@ -952,6 +952,7 @@ _PORT_PROFILE_LEAF: dict[str, str] = {
     "mismatch_code": "current_port_profile_mismatch",
     "diff_code": "tree_diff_not_port_profile_only",
     "label": "port profile",
+    "replacement_exists": True,
 }
 
 
@@ -1216,6 +1217,25 @@ def _set_adapter_detail_leaf(
             workspace_id=workspace,
             warnings=warnings,
         )
+    if spec.get("replacement_exists") is True:
+        # The port profile carries the port's VLAN and mode, so a name that is
+        # not a real profile breaks mode/VLAN inheritance silently; the schema
+        # promises it "must already exist in the studio's portProfiles list".
+        known = _profile_index(document)
+        if replacement not in known:
+            return _refused(
+                tool,
+                _INPUTS_SOURCE,
+                "port_profile_not_found",
+                f"The new {label} is not defined in this studio's portProfiles.",
+                details={
+                    "locator": locator,
+                    f"new_{spec['arg']}": replacement,
+                    "known_port_profiles": sorted(known)[:50],
+                },
+                workspace_id=workspace,
+                warnings=warnings,
+            )
 
     leaf_path = (
         f"{details_path}.{container}.{leaf}" if container else f"{details_path}.{leaf}"

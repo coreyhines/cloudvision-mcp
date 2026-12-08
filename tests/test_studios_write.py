@@ -32,7 +32,7 @@ def _writes_on(monkeypatch):
 # --- fixtures / fakes -------------------------------------------------------
 
 
-def _inputs_document(description="pi5 - dns", extra_rows=0):
+def _inputs_document(description="pi5 - dns", extra_rows=0, port_profiles=None):
     """Root Inputs tree shaped like the live capture (fixture row nested)."""
     rows = [
         {
@@ -56,7 +56,10 @@ def _inputs_document(description="pi5 - dns", extra_rows=0):
             "tags": {"query": f"interface:Ethernet19@{DEVICE}"},
         }
     )
-    return {"campus": {"connectedEndpoints": rows}}
+    document = {"campus": {"connectedEndpoints": rows}}
+    if port_profiles is not None:
+        document["campus"]["portProfiles"] = port_profiles
+    return document
 
 
 def _inputs_row(workspace_id, document):
@@ -517,9 +520,15 @@ def _set_port_profile(inputs, expected="vl 2", new="vl 3", confirm=False, token=
 
 # --- port profile CAS -------------------------------------------------------
 
+_PROFILE_FIXTURES = [
+    {"name": "vl 2", "mode": "access", "parentProfile": None},
+    {"name": "vl 3", "mode": "access", "parentProfile": None},
+]
+
 
 def test_port_profile_preview_reports_single_leaf_and_no_post():
-    env, urlopen, _ = _set_port_profile([_inputs_row("", _inputs_document())])
+    document = _inputs_document(port_profiles=_PROFILE_FIXTURES)
+    env, urlopen, _ = _set_port_profile([_inputs_row("", document)])
     obj = _obj(env)
     assert obj["outcome"] == "preview"
     assert obj["operation"] == "set_port_profile"
@@ -543,7 +552,7 @@ def test_port_profile_preview_reports_single_leaf_and_no_post():
 
 def test_port_profile_confirm_moves_only_that_leaf():
     """The VLAN moves and every sibling leaf is copied through untouched."""
-    document = _inputs_document()
+    document = _inputs_document(port_profiles=_PROFILE_FIXTURES)
     rows = [_inputs_row("", document)]
     env, _, _ = _set_port_profile(rows)
     token = _obj(env)["preview_token"]
@@ -560,7 +569,8 @@ def test_port_profile_confirm_moves_only_that_leaf():
 
 def test_port_profile_cas_mismatch_refuses_without_post():
     env, urlopen, _ = _set_port_profile(
-        [_inputs_row("", _inputs_document())], expected="vl 9"
+        [_inputs_row("", _inputs_document(port_profiles=_PROFILE_FIXTURES))],
+        expected="vl 9",
     )
     assert _code(env) == "current_port_profile_mismatch"
     details = _obj(env)["error"]["details"]
@@ -569,9 +579,21 @@ def test_port_profile_cas_mismatch_refuses_without_post():
     urlopen.assert_not_called()
 
 
+@pytest.mark.parametrize("new", ["vl-does-not-exist", ""])
+def test_port_profile_rejects_a_name_not_defined_in_the_studio(new):
+    """The schema promises the profile exists; a ghost name breaks inheritance."""
+    document = _inputs_document(port_profiles=_PROFILE_FIXTURES)
+    env, urlopen, _ = _set_port_profile([_inputs_row("", document)], new=new)
+    assert _code(env) == "port_profile_not_found"
+    details = _obj(env)["error"]["details"]
+    assert details["new_port_profile"] == new
+    assert details["known_port_profiles"] == ["vl 2", "vl 3"]
+    urlopen.assert_not_called()
+
+
 def test_port_profile_token_is_not_interchangeable_with_description():
     """A description token must not authorize a port-profile write."""
-    rows = [_inputs_row("", _inputs_document())]
+    rows = [_inputs_row("", _inputs_document(port_profiles=_PROFILE_FIXTURES))]
     desc_env, _, _ = _set_description(rows)
     env, urlopen, _ = _set_port_profile(
         rows, confirm=True, token=_obj(desc_env)["preview_token"]
@@ -956,9 +978,9 @@ def test_load_root_inputs_missing_studio_is_unresolved():
 # --- trunk VLAN list CAS ----------------------------------------------------
 
 
-def _trunk_document(vlans="3,10"):
+def _trunk_document(vlans="3,10", profiles=None):
     """A trunk row like 720xp-24 Ethernet26 (strongpod), plus a sibling."""
-    document = _inputs_document()
+    document = _inputs_document(port_profiles=profiles)
     row = document["campus"]["connectedEndpoints"][0]["inputs"]["adapterDetails"]
     row["mode"] = "trunk"
     row["portProfile"] = "trunk"
@@ -1046,8 +1068,14 @@ def test_trunk_vlans_accepts_ranges():
 
 
 def test_trunk_vlans_token_is_not_interchangeable_with_port_profile():
-    rows = [_inputs_row("", _trunk_document())]
+    rows = [
+        _inputs_row(
+            "",
+            _trunk_document(profiles=[{"name": "vl 3", "mode": "access"}]),
+        )
+    ]
     pp_env, _, _ = _set_port_profile(rows, expected="trunk", new="vl 3")
+    assert _obj(pp_env)["outcome"] == "preview"
     env, urlopen, _ = _set_trunk_vlans(
         rows, confirm=True, token=_obj(pp_env)["preview_token"]
     )

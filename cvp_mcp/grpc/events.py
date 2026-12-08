@@ -45,9 +45,18 @@ def _parse_severity(name: str | None) -> int | None:
     return aliases.get(s)
 
 
-def _time_bounds(start_time: str | None, end_time: str | None) -> tm.TimeBounds | None:
+def _time_bounds(
+    start_time: str | None, end_time: str | None
+) -> tuple[tm.TimeBounds | None, list[str]]:
+    """Build a ``TimeBounds`` plus a warning code per unparsable side.
+
+    An unparsable bound used to vanish behind a ``logging.warning``, so a caller
+    asking for "last 24 hours" got the entire retained event history with no
+    signal that the window had been dropped.
+    """
+    warnings: list[str] = []
     if not start_time and not end_time:
-        return None
+        return None, warnings
     bounds = tm.TimeBounds()
     parsed_any = False
 
@@ -59,21 +68,17 @@ def _time_bounds(start_time: str | None, end_time: str | None) -> tm.TimeBounds 
         ts.FromDatetime(dt)
         return ts
 
-    if start_time:
+    for attr, value in (("start", start_time), ("end", end_time)):
+        if not value:
+            continue
         try:
-            bounds.start.CopyFrom(_parse_iso(start_time))
+            getattr(bounds, attr).CopyFrom(_parse_iso(value))
             parsed_any = True
         except Exception as e:
-            logging.warning("event start_time parse: %s", e)
-    if end_time:
-        try:
-            bounds.end.CopyFrom(_parse_iso(end_time))
-            parsed_any = True
-        except Exception as e:
-            logging.warning("event end_time parse: %s", e)
+            warnings.append(sanitize_warning(f"unrecognized_{attr}_time", log_exc=e))
     if not parsed_any:
-        return None
-    return bounds
+        return None, warnings
+    return bounds, warnings
 
 
 def _str_field(v: Any) -> str:
@@ -172,7 +177,18 @@ def grpc_get_cvp_events(
     if event_type and str(event_type).strip():
         ev_partial.event_type.value = str(event_type).strip()
 
-    bounds = _time_bounds(start_time, end_time)
+    bounds, bounds_warnings = _time_bounds(start_time, end_time)
+    warnings.extend(bounds_warnings)
+    if bounds_warnings and bounds is None:
+        # Caller asked for a window; every supplied side failed. Do not fall
+        # open to the whole retained history under coverage="full".
+        return tool_envelope(
+            device_id=dev or None,
+            data_source="resource_api:event.v1",
+            coverage="none",
+            items=[],
+            warnings=warnings,
+        )
     try:
         raw_list = _stream_events(
             channel,
@@ -194,6 +210,9 @@ def grpc_get_cvp_events(
     filtered = filtered[:lim]
     items = [_normalize_event_dict(e) for e in filtered]
     cov = "full" if items else "partial"
+    if bounds_warnings:
+        # One side of the window was dropped; the result is not the requested range.
+        cov = "partial" if items else "none"
     if dev and len(raw_list) >= lim * 4:
         warnings.append("device_filter_may_need_narrower_time_or_filters")
     return tool_envelope(
@@ -237,8 +256,17 @@ def grpc_search_cvp_events(
     if event_type and str(event_type).strip():
         ev_partial.event_type.value = str(event_type).strip()
 
-    bounds = _time_bounds(start_time, end_time)
+    bounds, bounds_warnings = _time_bounds(start_time, end_time)
+    warnings.extend(bounds_warnings)
     dev = (device_id or "").strip()
+    if bounds_warnings and bounds is None:
+        return tool_envelope(
+            device_id=dev or None,
+            data_source="resource_api:event.v1+client_search",
+            coverage="none",
+            items=[],
+            warnings=warnings,
+        )
     try:
         raw_list = _stream_events(
             channel,
@@ -281,10 +309,13 @@ def grpc_search_cvp_events(
     if len(raw_list) >= max(lim * 50, 500):
         warnings.append("scan_limit_reached_increase_time_filters")
 
+    cov = "full" if matched else "partial"
+    if bounds_warnings:
+        cov = "partial" if matched else "none"
     return tool_envelope(
         device_id=dev or None,
         data_source="resource_api:event.v1+client_search",
-        coverage="full" if matched else "partial",
+        coverage=cov,
         items=matched,
         warnings=warnings,
     )

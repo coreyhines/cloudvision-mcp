@@ -23,18 +23,28 @@ def compliance_bugs() -> dict:
     datadict = env_datadict_from_os()
     devices = []
     bug_ids: list[str] = []
-    conn_creds = createConnection(datadict)
-    with grpc.secure_channel(datadict["cvp"], conn_creds) as channel:
-        bugs = grpc_all_bug_exposure(channel)
-        for bug in bugs or []:
-            for bug_id in bug["bug_ids"]:
-                if bug_id not in bug_ids:
-                    bug_ids.append(bug_id)
-            device = grpc_one_inventory_serial(channel, bug["serial_number"])
-            if device:
-                devices.append(device)
+    try:
+        conn_creds = createConnection(datadict)
+        with grpc.secure_channel(datadict["cvp"], conn_creds) as channel:
+            bugs = grpc_all_bug_exposure(channel)
+            for bug in bugs or []:
+                for bug_id in bug["bug_ids"]:
+                    if bug_id not in bug_ids:
+                        bug_ids.append(bug_id)
+                device = grpc_one_inventory_serial(channel, bug["serial_number"])
+                if device:
+                    devices.append(device)
+        # Connector bug-detail lookup belongs inside the same guard: a failure
+        # after a successful exposure stream used to escape as a raw exception.
+        bug_info = conn_get_info_bugs(datadict, bug_ids)
+    except Exception as exc:
+        return client_error(
+            "compliance_bugs_failed",
+            log_exc=exc,
+            context="compliance.bugs",
+        )
     return {
-        "bug_info": conn_get_info_bugs(datadict, bug_ids),
+        "bug_info": bug_info,
         "bugs": bugs,
         "devices": devices,
     }
@@ -44,13 +54,20 @@ def compliance_lifecycle() -> dict:
     """Return fleet hardware and software lifecycle information."""
     datadict = env_datadict_from_os()
     devices: dict = {}
-    conn_creds = createConnection(datadict)
-    with grpc.secure_channel(datadict["cvp"], conn_creds) as channel:
-        lifecycle = grpc_all_device_lifecycle(channel)
-        for item in lifecycle:
-            serial = item["serial_number"]
-            if serial not in devices:
-                devices[serial] = grpc_one_inventory_serial(channel, serial)
+    try:
+        conn_creds = createConnection(datadict)
+        with grpc.secure_channel(datadict["cvp"], conn_creds) as channel:
+            lifecycle = grpc_all_device_lifecycle(channel)
+            for item in lifecycle:
+                serial = item["serial_number"]
+                if serial not in devices:
+                    devices[serial] = grpc_one_inventory_serial(channel, serial)
+    except Exception as exc:
+        return client_error(
+            "compliance_lifecycle_failed",
+            log_exc=exc,
+            context="compliance.lifecycle",
+        )
     return {"devices": devices, "lifecycle": lifecycle}
 
 

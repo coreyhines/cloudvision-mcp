@@ -26,6 +26,7 @@ from typing import Any
 
 from cvp_mcp.grpc.config import _cvp_https_base
 from cvp_mcp.grpc.envelope import tool_envelope
+from cvp_mcp.grpc.inputs_digest import inputs_sha256
 from cvp_mcp.grpc.resource_write import (
     REQUEST_START_BUILD,
     delete_resource_config,
@@ -474,6 +475,20 @@ def create_cvp_workspace(
             id_error,
             "Workspace id must be a non-builtin draft id starting with 'ws-mcp-'.",
             workspace_id=workspace or None,
+        )
+
+    # display_name is required and both fields land in stored CVP config; strip
+    # them so padded text is not persisted, and refuse a name that is empty
+    # after stripping (a required field cannot be blank).
+    display_name = (display_name or "").strip()
+    description = (description or "").strip()
+    if not display_name:
+        return _refused(
+            tool,
+            _WORKSPACE_SOURCE,
+            "invalid_display_name",
+            "display_name is required and must not be blank.",
+            workspace_id=workspace,
         )
 
     _, _, missing = _credentials(datadict)
@@ -952,6 +967,7 @@ _PORT_PROFILE_LEAF: dict[str, str] = {
     "mismatch_code": "current_port_profile_mismatch",
     "diff_code": "tree_diff_not_port_profile_only",
     "label": "port profile",
+    "replacement_exists": True,
 }
 
 
@@ -1216,6 +1232,25 @@ def _set_adapter_detail_leaf(
             workspace_id=workspace,
             warnings=warnings,
         )
+    if spec.get("replacement_exists") is True:
+        # The port profile carries the port's VLAN and mode, so a name that is
+        # not a real profile breaks mode/VLAN inheritance silently; the schema
+        # promises it "must already exist in the studio's portProfiles list".
+        known = _profile_index(document)
+        if replacement not in known:
+            return _refused(
+                tool,
+                _INPUTS_SOURCE,
+                "port_profile_not_found",
+                f"The new {label} is not defined in this studio's portProfiles.",
+                details={
+                    "locator": locator,
+                    f"new_{spec['arg']}": replacement,
+                    "known_port_profiles": sorted(known)[:50],
+                },
+                workspace_id=workspace,
+                warnings=warnings,
+            )
 
     leaf_path = (
         f"{details_path}.{container}.{leaf}" if container else f"{details_path}.{leaf}"
@@ -1291,6 +1326,11 @@ def _set_adapter_detail_leaf(
         "interface": port,
         f"expected_current_{spec['arg']}": expected,
         f"new_{spec['arg']}": replacement,
+        # Bind the document the dry run read: a concurrent writer that touched
+        # anything between preview and confirm changes the digest, the token
+        # no longer matches, and confirm refuses instead of POSTing this
+        # previewed tree over the newer one.
+        "inputs_sha256": inputs_sha256(document),
     }
     fields: dict[str, Any] = {
         "operation": spec["operation"],
@@ -1301,6 +1341,7 @@ def _set_adapter_detail_leaf(
         "inputs_source_workspace_id": source_workspace,
         f"before_{spec['arg']}": current,
         f"after_{spec['arg']}": replacement,
+        "inputs_sha256": inputs_sha256(document),
         "changed_leaves": 1,
         "changed_leaf_path": leaf_path,
         "posted_at_root": True,

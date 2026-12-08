@@ -27,6 +27,47 @@ def _check_uri_allowed(uri: str, cvp_endpoint: str | None) -> str | None:
     return None
 
 
+class _AllowlistRedirect(urllib.request.HTTPRedirectHandler):
+    """Re-check the host allowlist on every redirect hop.
+
+    urllib follows redirects transparently, and a 30x from an allowlisted CVP
+    host would otherwise carry the ``Authorization`` header to any host —
+    including one the initial allowlist would have rejected. Re-check the
+    scheme+host of each hop and refuse when it is not allowlisted.
+    """
+
+    def __init__(self, cvp_endpoint: str | None):
+        self._cvp_endpoint = cvp_endpoint
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_uri_host_allowed(newurl, self._cvp_endpoint):
+            logging.error(
+                "URI fetch redirect blocked (host not allowlisted): %s", newurl
+            )
+            # URLError (not HTTPError) so callers map this to
+            # redirect_host_not_allowed instead of http_error:3xx.
+            raise urllib.error.URLError(f"redirect_host_not_allowed:{newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_opener(
+    cvp_endpoint: str | None, ctx: ssl.SSLContext
+) -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ctx),
+        _AllowlistRedirect(cvp_endpoint),
+    )
+
+
+# The DELETE write path resolves this name so the test bridge can route it
+# through a patched urllib.request.urlopen, same as the fetch helpers.
+delete_opener = _build_opener
+
+# Restored reference for the test bridge in tests/conftest.py, which routes
+# opener.open back through a patched urllib.request.urlopen.
+_orig_build_opener = _build_opener
+
+
 def fetch_uri_with_bearer(
     uri: str,
     bearer_token: str,
@@ -54,12 +95,19 @@ def fetch_uri_with_bearer(
         method="GET",
     )
     ctx = ssl.create_default_context(cafile=cafile if cafile else None)
+    opener = _build_opener(cvp_endpoint, ctx)
     try:
-        with urllib.request.urlopen(req, context=ctx, timeout=timeout_sec) as resp:
+        with opener.open(req, timeout=timeout_sec) as resp:
             data = resp.read(max_bytes + 1)
     except urllib.error.HTTPError as e:
         logging.error("URI fetch HTTP error: %s %s", e.code, uri)
         return None, f"http_error:{e.code}"
+    except urllib.error.URLError as e:
+        reason = str(getattr(e, "reason", e))
+        if reason.startswith("redirect_host_not_allowed:"):
+            return None, "redirect_host_not_allowed"
+        logging.error("URI fetch error: %s %s", uri, e)
+        return None, "uri_fetch_failed"
     except Exception as e:
         logging.error("URI fetch error: %s %s", uri, e)
         return None, "uri_fetch_failed"
@@ -107,7 +155,42 @@ def get_json_with_bearer(
     try:
         obj = json.loads(text)
     except Exception:
-        # Some endpoints can return JSON lines; parse first valid object line.
+        # A pretty-printed object is still one object: one top-level JSON
+        # document spread over several lines parses whole. Two or more top-level
+        # documents — an NDJSON stream, or a first line followed by a corrupted
+        # tail — are a body this keyed helper cannot represent as one value.
+        depth = 0
+        in_string = False
+        escaped = False
+        top_level = 0
+        for ch in text:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+                continue
+            if ch == '"':
+                in_string = True
+            elif ch in "{[":
+                depth += 1
+                if depth == 1:
+                    top_level += 1
+            elif ch in "}]":
+                depth -= 1
+        if top_level > 1:
+            # Returning the first document would answer a keyed GET with some
+            # other resource's body while the caller sees a clean 200.
+            logging.error(
+                "URI fetch: body holds %d top-level JSON documents, not one: %s",
+                top_level,
+                uri,
+            )
+            return None, "not_a_single_json_object"
+        # Some endpoints can return JSON lines; parse the first valid object line.
+        obj = None
         for line in text.splitlines():
             line = line.strip()
             if not line:
@@ -117,7 +200,7 @@ def get_json_with_bearer(
                 break
             except Exception:
                 continue
-        else:
+        if obj is None:
             return None, "invalid_json_response"
     if not isinstance(obj, (dict, list)):
         return None, "unexpected_json_type"
@@ -156,7 +239,9 @@ def get_ndjson_all_values_with_bearer(
 
     Parses **all** lines (not first-object-only). Skips blank lines and invalid
     JSON lines. Dedupes by ``value.key`` (or common id fields): last occurrence
-    wins. Returns ``(values, error, warnings)``.
+    wins, and the collapse is reported as ``ndjson_dedupe_collapse:<count>`` so
+    a caller reading "this is everything" can see rows were replaced.
+    Returns ``(values, error, warnings)``.
     """
     warnings: list[str] = []
     text, err = fetch_uri_with_bearer(
@@ -184,6 +269,7 @@ def get_ndjson_all_values_with_bearer(
     by_key: dict[str, dict[str, Any]] = {}
     no_key: list[dict[str, Any]] = []
     invalid_lines = 0
+    collapsed = 0
 
     for line in body.splitlines():
         line = line.strip()
@@ -209,10 +295,18 @@ def get_ndjson_all_values_with_bearer(
             continue
         if dedupe not in by_key:
             ordered_keys.append(dedupe)
+        elif dedupe in by_key:
+            # Last occurrence wins, which the Resource API treats as an update
+            # to the same resource. Report it anyway: a caller whose whole
+            # contract is "this is everything" cannot otherwise tell a stream
+            # that replaced a row from one that only ever had one.
+            collapsed += 1
         by_key[dedupe] = value
 
     if invalid_lines:
         warnings.append(f"ndjson_skip_invalid_line:{invalid_lines}")
+    if collapsed:
+        warnings.append(f"ndjson_dedupe_collapse:{collapsed}")
 
     values = [by_key[k] for k in ordered_keys] + no_key
     return values, None, warnings
@@ -250,18 +344,27 @@ def post_json_with_bearer(
         method="POST",
     )
     ctx = ssl.create_default_context(cafile=cafile if cafile else None)
+    opener = _build_opener(cvp_endpoint, ctx)
     try:
-        with urllib.request.urlopen(req, context=ctx, timeout=timeout_sec) as resp:
+        with opener.open(req, timeout=timeout_sec) as resp:
             raw = resp.read(max_bytes + 1)
     except urllib.error.HTTPError as e:
         logging.error("POST HTTP error: %s %s", e.code, uri)
         return None, f"http_error:{e.code}"
+    except urllib.error.URLError as e:
+        reason = str(getattr(e, "reason", e))
+        if reason.startswith("redirect_host_not_allowed:"):
+            return None, "redirect_host_not_allowed"
+        logging.error("POST error: %s %s", uri, e)
+        return None, "uri_post_failed"
     except Exception as e:
         logging.error("POST error: %s %s", uri, e)
         return None, "uri_post_failed"
 
     if len(raw) > max_bytes:
-        raw = raw[:max_bytes]
+        # Match GET: a truncated POST body is not a trustworthy ack. Silent
+        # slicing used to let a write confirm path treat a partial response as OK.
+        return None, f"truncated_to_{max_bytes}_bytes"
     try:
         obj = json.loads(raw.decode("utf-8", errors="replace"))
     except Exception:
@@ -303,18 +406,25 @@ def post_raw_with_bearer(
         method="POST",
     )
     ctx = ssl.create_default_context(cafile=cafile if cafile else None)
+    opener = _build_opener(cvp_endpoint, ctx)
     try:
-        with urllib.request.urlopen(req, context=ctx, timeout=timeout_sec) as resp:
+        with opener.open(req, timeout=timeout_sec) as resp:
             raw = resp.read(max_bytes + 1)
     except urllib.error.HTTPError as e:
         logging.error("POST HTTP error: %s %s", e.code, uri)
         return None, f"http_error:{e.code}"
+    except urllib.error.URLError as e:
+        reason = str(getattr(e, "reason", e))
+        if reason.startswith("redirect_host_not_allowed:"):
+            return None, "redirect_host_not_allowed"
+        logging.error("POST raw error: %s %s", uri, e)
+        return None, "uri_post_failed"
     except Exception as e:
         logging.error("POST raw error: %s %s", uri, e)
         return None, "uri_post_failed"
 
     if len(raw) > max_bytes:
-        raw = raw[:max_bytes]
+        return None, f"truncated_to_{max_bytes}_bytes"
     return raw.decode("utf-8", errors="replace"), None
 
 
@@ -355,19 +465,33 @@ async def post_json_many_with_bearer_async(
     async def _one(session: aiohttp.ClientSession, idx: int, payload: Any):
         async with sem:
             try:
-                async with session.post(uri.strip(), json=payload, ssl=ssl_ctx) as resp:
+                # POSTs to the Resource API do not need redirects; following one
+                # would reintroduce the cross-host bearer hop the sync opener
+                # already refuses. aiohttp strips Authorization on cross-origin
+                # redirects, but refusing is clearer and matches the sync path.
+                async with session.post(
+                    uri.strip(),
+                    json=payload,
+                    ssl=ssl_ctx,
+                    allow_redirects=False,
+                ) as resp:
+                    if resp.status in (301, 302, 303, 307, 308):
+                        errors.append("http_error:redirect_refused")
+                        return idx, None
                     if resp.status >= 400:
                         errors.append(f"http_error:{resp.status}")
                         return idx, None
                     text = await resp.text()
                     if len(text.encode("utf-8", errors="ignore")) > max_bytes:
-                        text = text[:max_bytes]
+                        errors.append(f"truncated_to_{max_bytes}_bytes")
+                        return idx, None
                     obj = json.loads(text)
                     if isinstance(obj, (dict, list)):
                         return idx, obj
                     return idx, None
             except Exception as e:
                 logging.debug("POST async item %s failed: %s", idx, e)
+                errors.append("uri_post_failed")
                 return idx, None
 
     try:

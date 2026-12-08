@@ -47,8 +47,10 @@ def flow_get(
                 "device_id_resolved": serial,
             }
         filter_serial = serial
-    flows = conn_get_flow_data(datadict, filter_serial, flow_index)
+    flows, flow_warnings = conn_get_flow_data(datadict, filter_serial, flow_index)
     result = {"flows": flows}
+    if flow_warnings:
+        result["warnings"] = flow_warnings
     result.update(resolution)
     return result
 

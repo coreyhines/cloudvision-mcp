@@ -88,6 +88,53 @@ def test_interface_names_are_not_nested_paths():
         assert "/" not in row["interface"]
 
 
+def test_fallback_candidate_success_is_full_coverage():
+    """Ordered alternatives: a miss then a hit is full coverage, not partial."""
+    calls = {"n": 0}
+
+    def _keyed(_client, _device_id, path_elts):
+        calls["n"] += 1
+        # First candidate (ipIntfConfig) fails; second (addr) returns rows.
+        if calls["n"] == 1:
+            raise RuntimeError("UNAVAILABLE: resource exhausted")
+        return {"Ethernet9": {"address": "10.9.9.9/24"}}
+
+    with patch.object(interfaces, "GRPCClient", MagicMock()):
+        with patch.object(interfaces, "get_device_path_keyed", side_effect=_keyed):
+            result = interfaces.grpc_get_ip_interfaces({"cvp": "cv:443"}, "SN1")
+
+    assert result["coverage"] == "full"
+    assert not any(w.startswith("ip_path_failed:") for w in result["warnings"])
+    assert any(r.get("interface") == "Ethernet9" for r in result["items"])
+
+
+def test_all_candidate_paths_failing_is_partial():
+    def _keyed(_client, _device_id, path_elts):
+        raise RuntimeError("UNAVAILABLE: resource exhausted")
+
+    with patch.object(interfaces, "GRPCClient", MagicMock()):
+        with patch.object(interfaces, "get_device_path_keyed", side_effect=_keyed):
+            result = interfaces.grpc_get_ip_interfaces({"cvp": "cv:443"}, "SN1")
+
+    assert result["coverage"] == "partial"
+    assert any(w.startswith("ip_path_failed:") for w in result["warnings"])
+
+
+def test_reports_partial_when_an_interface_node_is_not_a_dict():
+    """An interface key whose node is not a dict is skipped; that is partial."""
+    keyed = dict(_KEYED)
+    keyed["Ethernet2"] = "corrupt"  # not a dict
+
+    with patch.object(interfaces, "GRPCClient", MagicMock()):
+        with patch.object(interfaces, "get_device_path_keyed", return_value=keyed):
+            result = interfaces.grpc_get_ip_interfaces({"cvp": "cv:443"}, "SN1")
+
+    by_intf = {r["interface"]: r for r in result["items"]}
+    assert "Ethernet2" not in by_intf
+    assert result["coverage"] == "partial"
+    assert any(w.startswith("ip_interface_rows_skipped:") for w in result["warnings"])
+
+
 def test_unset_placeholder_address_is_not_reported_as_an_address():
     """0.0.0.0/0 in the config tree means "no static address", not an address.
 

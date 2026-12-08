@@ -32,13 +32,27 @@ Coordination skill: parallel-buckets
 | Field | Value |
 |-------|-------|
 | **Level** | GREEN |
-| **Updated** | 2026-11-23 |
-| **Claude session / week %** | 5% / 7% |
+| **Updated** | 2026-11-23 (execute complete) |
+| **Claude session / week %** | 6% / 7% |
 | **Cursor total / API %** | 36% / 37% |
-| **Codex / ChatGPT Plus week %** | 0% session / 7% week |
+| **Codex / ChatGPT Plus** | 4% session / 8% week |
 | **Capacity probe** | burnbar |
 | **Before snapshot** | `docs/research/pb-sessions/studio-root-cas/before.json` |
-| **Note** | Session GREEN — wide open |
+| **After snapshot** | `docs/research/pb-sessions/studio-root-cas/after.json` |
+| **Economics** | `docs/research/pb-sessions/studio-root-cas/economics.md` |
+| **Note** | Finished: image 1.77 + fence 0.1.32 deployed; confirm+build SUCCESS; no submit |
+
+## Bucket completion
+
+| ID | Status | Branch | Commit | Notes |
+|----|--------|--------|--------|-------|
+| SRC0 | merged | `feat/studio-root-cas-bucket-SRC0` | `eb35a4a` | root CAS helper |
+| SRC1 | merged | `feat/studio-root-cas-bucket-SRC1` | `a0ce562` | MSS adapter |
+| SRC2 | merged | `feat/studio-root-cas-bucket-SRC2` | `ffb9fda` | Campus SVI adapter |
+| SRC3 | merged | `feat/studio-root-cas-bucket-SRC3` | `f5ab3a3` | telemetry writer |
+| SRC4 | merged | `feat/studio-root-cas` (inline) | `94ac456` | MCP MemberSpec |
+| SRC5 | merged + deployed | `approver-v0.1.32` / agent-gateway | `dd19eff` / `0.1.32` | fence allowlist live |
+| SRC6 | done | — | — | confirm accepted; build `7c80f16d…` SUCCESS; no submit |
 
 ## Bucket registry (schedule)
 

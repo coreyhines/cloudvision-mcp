@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import json
-import logging
-
 import grpc
 
 from cvp_mcp.env import env_datadict_from_os
+from cvp_mcp.errors import client_error
 from cvp_mcp.grouped_tool import MemberSpec
 from cvp_mcp.grpc.hostname_resolve import resolve_endpoint_query
 from cvp_mcp.grpc.inventory import grpc_one_inventory_serial
@@ -19,13 +17,20 @@ def probes_list() -> dict:
     """Return all connectivity probes and their source devices."""
     datadict = env_datadict_from_os()
     devices: dict = {}
-    conn_creds = createConnection(datadict)
-    with grpc.secure_channel(datadict["cvp"], conn_creds) as channel:
-        probes = grpc_all_probe_status(channel)
-        for probe in probes:
-            serial = probe["serial_number"]
-            if serial not in devices:
-                devices[serial] = grpc_one_inventory_serial(channel, serial)
+    try:
+        conn_creds = createConnection(datadict)
+        with grpc.secure_channel(datadict["cvp"], conn_creds) as channel:
+            probes = grpc_all_probe_status(channel)
+            for probe in probes:
+                serial = probe["serial_number"]
+                if serial not in devices:
+                    devices[serial] = grpc_one_inventory_serial(channel, serial)
+    except Exception as exc:
+        return client_error(
+            "probe_list_failed",
+            log_exc=exc,
+            context="probes.list",
+        )
     return {"devices": devices, "probes": probes}
 
 
@@ -34,7 +39,7 @@ def probes_get(
     endpoint: str | None = None,
     vrf: str | None = None,
     source_interface: str | None = None,
-) -> str:
+) -> dict:
     """Return matching connectivity probes and their source devices."""
     datadict = env_datadict_from_os()
     devices: dict = {}
@@ -64,9 +69,12 @@ def probes_get(
                 if serial not in devices:
                     devices[serial] = grpc_one_inventory_serial(channel, serial)
     except Exception as exc:
-        logging.error("Error fetching connectivity probe: %s", exc)
-        return '{"error": "Lifecycle fetch failed"}'
-    return json.dumps({"probes": probes, "devices": devices}, indent=2)
+        return client_error(
+            "probe_status_failed",
+            log_exc=exc,
+            context="probes.get",
+        )
+    return {"probes": probes, "devices": devices}
 
 
 def members() -> dict[str, MemberSpec]:

@@ -234,3 +234,57 @@ def test_replace_existing_svi():
         env = _call([{"op": "upsert_svi", "entry": updated}])
     assert _obj(env)["entries_replaced"] == ["svi:2"]
     assert mocks["urlopen"].call_count == 0
+
+
+@pytest.mark.parametrize(
+    "subnet",
+    [
+        "not-a-cidr",
+        "10.0.2.0/33",
+        "10.0.9.77/24",
+        " 10.0.2.0/24 ",
+        10_000_200,
+    ],
+)
+def test_bad_svi_subnet_refuses_without_post(subnet):
+    """``ipVirtualRouterSubnet`` must parse as a CIDR before it can be accepted."""
+    bad = copy.deepcopy(VLAN9_ENTRY)
+    bad["ipVirtualRouterSubnet"] = subnet
+    with _mocked() as mocks:
+        env = _call(_upsert_ops(bad))
+    assert _code(env) == "campus_svi_operation_invalid"
+    details = _obj(env)["error"]["details"]
+    assert details["path"] == "operations[0].entry.ipVirtualRouterSubnet"
+    assert mocks["urlopen"].call_count == 0
+
+
+@pytest.mark.parametrize(
+    "subnet",
+    [
+        "not-a-cidr",
+        "10.0.9.77/24",
+        "10.0.2.0/33",
+    ],
+)
+def test_bad_device_subnet_refuses_without_post(subnet):
+    """A per-device override is validated the same way as the SVI-level value."""
+    bad = copy.deepcopy(VLAN9_ENTRY)
+    bad["devices"][0]["ipVirtualRouterSubnet"] = subnet
+    with _mocked() as mocks:
+        env = _call(_upsert_ops(bad))
+    assert _code(env) == "campus_svi_operation_invalid"
+    details = _obj(env)["error"]["details"]
+    assert details["path"].endswith("devices[0].ipVirtualRouterSubnet")
+    assert mocks["urlopen"].call_count == 0
+
+
+@pytest.mark.parametrize(
+    "subnet",
+    ["10.0.2.0/24", "2601:441:8483:b509::/64", None],
+)
+def test_good_subnets_still_accepted(subnet):
+    bad = copy.deepcopy(VLAN9_ENTRY)
+    bad["ipVirtualRouterSubnet"] = subnet
+    with _mocked():
+        env = _call(_upsert_ops(bad))
+    assert _obj(env)["outcome"] == "preview"

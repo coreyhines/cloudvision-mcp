@@ -16,6 +16,7 @@ Ops: ``upsert_svi`` (match by integer ``id``) and ``remove_svi``.
 from __future__ import annotations
 
 import copy
+import ipaddress
 import json
 import re
 from typing import Any
@@ -131,6 +132,24 @@ def _validate_tag_query(value: Any, path: str) -> None:
         raise _Invalid(f"{path}.tags.query", "must be a string")
 
 
+def _validate_optional_cidr(value: Any, path: str) -> None:
+    """
+    Validate one ``ipVirtualRouterSubnet`` value, which may be null.
+
+    Mirrors ``studio_mss_inputs._validate_cidr`` because this module is the
+    same design under the same CAS core. Host bits must be zero: ``10.0.9.77/24``
+    stored verbatim would name a network the Studio cannot build.
+    """
+    if value is None:
+        return
+    if not isinstance(value, str) or value != value.strip():
+        raise _Invalid(path, "must be null or a CIDR string without whitespace")
+    try:
+        ipaddress.ip_network(value, strict=True)
+    except ValueError as exc:
+        raise _Invalid(path, f"bad CIDR (host bits must be zero): {exc}") from None
+
+
 def _validate_devices(devices: Any, path: str) -> None:
     if not isinstance(devices, list):
         raise _Invalid(path, "must be a list")
@@ -142,11 +161,9 @@ def _validate_devices(devices: Any, path: str) -> None:
             if not isinstance(device["enabled"], str):
                 raise _Invalid(f"{dpath}.enabled", "must be null or a string")
         if "ipVirtualRouterSubnet" in device:
-            subnet = device["ipVirtualRouterSubnet"]
-            if subnet is not None and not isinstance(subnet, str):
-                raise _Invalid(
-                    f"{dpath}.ipVirtualRouterSubnet", "must be null or a CIDR string"
-                )
+            _validate_optional_cidr(
+                device["ipVirtualRouterSubnet"], f"{dpath}.ipVirtualRouterSubnet"
+            )
 
 
 def _validate_helpers(helpers: Any, path: str) -> None:
@@ -182,9 +199,9 @@ def _validate_svi_entry(entry: Any, path: str) -> None:
         if not isinstance(entry["eosCli"], str):
             raise _Invalid(f"{path}.eosCli", "must be null or a string")
     if "ipVirtualRouterSubnet" in entry:
-        subnet = entry["ipVirtualRouterSubnet"]
-        if subnet is not None and not isinstance(subnet, str):
-            raise _Invalid(f"{path}.ipVirtualRouterSubnet", "must be null or a string")
+        _validate_optional_cidr(
+            entry["ipVirtualRouterSubnet"], f"{path}.ipVirtualRouterSubnet"
+        )
 
 
 def _normalize_operations(

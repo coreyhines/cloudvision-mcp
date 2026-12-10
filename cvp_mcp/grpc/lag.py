@@ -39,6 +39,13 @@ def _cvp_addr(datadict: dict[str, Any]) -> str:
     return cvp
 
 
+def _key_name(key: Any) -> str:
+    """Render a Sysdb key as text; keyed values may arrive as ``{"value": x}``."""
+    if isinstance(key, Mapping) and len(key) == 1 and "value" in key:
+        return str(key["value"])
+    return str(key)
+
+
 def port_channel_name(ptr: Any) -> str | None:
     """Port-Channel name from a Sysdb path pointer.
 
@@ -54,7 +61,7 @@ def port_channel_name(ptr: Any) -> str | None:
     if keys is None and isinstance(ptr, (list, tuple)):
         keys = ptr
     if keys:
-        last = str(keys[-1])
+        last = _key_name(keys[-1])
         return last if _PO_RE.fullmatch(last) else None
     m = _PO_RE.search(str(ptr))
     return m.group(1) if m else None
@@ -83,7 +90,8 @@ def normalize_port_channel(value: str | None) -> str | None:
         return None
     m = re.fullmatch(r"(?i)(?:port-?channel|po)?\s*(\d+)", wanted)
     if m:
-        return f"Port-Channel{m.group(1)}"
+        # ``int`` drops leading zeros: Sysdb names are ``Port-Channel8``.
+        return f"Port-Channel{int(m.group(1))}"
     return wanted
 
 
@@ -108,6 +116,7 @@ def parse_lag_membership(
             },
         )
 
+    modes: dict[str, set[str]] = {}
     for port, attrs in phy_cfg.items():
         if not isinstance(attrs, Mapping):
             continue
@@ -115,10 +124,14 @@ def parse_lag_membership(
         if not po:
             continue
         r = row(po)
-        r["configured_members"].append(str(port))
+        r["configured_members"].append(_key_name(port))
         mode = _enum_name(attrs.get("mode"))
-        if mode and not r["lacp_mode"]:
-            r["lacp_mode"] = mode
+        if mode:
+            modes.setdefault(po, set()).add(mode)
+    # Members that disagree on LACP mode are reported as ``mixed`` rather than
+    # keeping whichever port happened to be iterated first.
+    for po, seen in modes.items():
+        rows[po]["lacp_mode"] = seen.pop() if len(seen) == 1 else "mixed"
 
     for po, members in live_members.items():
         po_name = port_channel_name([po]) or str(po)
@@ -126,7 +139,7 @@ def parse_lag_membership(
             continue
         r = row(po_name)
         if isinstance(members, Mapping):
-            r["active_members"].extend(str(m) for m in members)
+            r["active_members"].extend(_key_name(m) for m in members)
 
     out = []
     for po in sorted(rows, key=_natural_key):
@@ -168,6 +181,10 @@ def _connector_lag_maps(
             )
     if not live and not live_warnings:
         live_warnings.append("live_member_status_unavailable")
+    if live and not phy_cfg:
+        # Bundled members exist, so configured membership must too: an empty
+        # config map means that path was unreadable, not that nothing is set.
+        live_warnings.append("configured_membership_unavailable")
     return phy_cfg, live, live_warnings
 
 
@@ -194,7 +211,11 @@ def grpc_get_lag_members(
                 warnings.append("port_channel_not_found")
         if not items and "port_channel_not_found" not in warnings:
             warnings.append("no_lag_data_returned")
-        if items and any(w == "live_member_status_unavailable" for w in warnings):
+        partial_codes = {
+            "live_member_status_unavailable",
+            "configured_membership_unavailable",
+        }
+        if items and any(w in partial_codes for w in warnings):
             coverage = "partial"
         elif items:
             coverage = "full"

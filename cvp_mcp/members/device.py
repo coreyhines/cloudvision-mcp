@@ -127,6 +127,9 @@ def device_health(device_id: str) -> dict:
 
 def device_lag_members(device_id: str, port_channel: str | None = None) -> dict:
     """Return Port-Channel -> member port mapping (configured and live)."""
+    # Dispatch does not enforce schema types; callers may send 8 rather than "8".
+    if port_channel is not None:
+        port_channel = str(port_channel)
     return _resolved_device_query(
         device_id,
         data_source="connector:device:Sysdb/lag",

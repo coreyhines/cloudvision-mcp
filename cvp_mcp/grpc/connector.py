@@ -156,7 +156,11 @@ def get_device_path_keyed(
                     key = _path_key(path[key_index])
                 except IndexError:
                     continue
-                result[key] = updates
+                # One node can arrive as several notifications; merge them.
+                if isinstance(updates, dict) and isinstance(result.get(key), dict):
+                    result[key].update(updates)
+                else:
+                    result[key] = updates
             elif isinstance(updates, dict):
                 result.update(updates)
     return result

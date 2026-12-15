@@ -175,6 +175,34 @@ def test_live_failure_yields_partial_coverage():
     assert "boom" not in str(result)
 
 
+def test_empty_live_success_is_not_unavailable():
+    """A successful empty live map means nothing is bundled, not a read failure."""
+
+    def _keyed(_client, _device_id, path, dtype="device", *, key_index=-1):
+        del dtype, key_index
+        if "phyIntf" in [str(p) for p in path]:
+            return {
+                "Ethernet8/1": {
+                    "lag": _PO8_PTR,
+                    "mode": {"Name": "lacpModeActive", "Value": 1},
+                }
+            }
+        return {}
+
+    with (
+        patch.object(lag, "GRPCClient", MagicMock()),
+        patch.object(lag, "get_device_path_keyed", side_effect=_keyed),
+    ):
+        result = lag.grpc_get_lag_members(
+            {"cvp": "cv.example:443", "cvtoken": "t"}, "SN1", "Po8"
+        )
+
+    assert result["coverage"] == "full"
+    assert "live_member_status_unavailable" not in result["warnings"]
+    assert result["items"][0]["configured_members"] == ["Ethernet8/1"]
+    assert result["items"][0]["active_members"] == []
+
+
 def test_device_group_exposes_lag_members_schema():
     specs = device_members.members()
     assert "lag_members" in specs

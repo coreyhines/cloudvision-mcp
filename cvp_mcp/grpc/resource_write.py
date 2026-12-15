@@ -17,7 +17,7 @@ import urllib.request
 from typing import Any
 
 from cvp_mcp.grpc.uri_allowlist import is_uri_host_allowed
-from cvp_mcp.grpc.uri_fetch import delete_opener, post_json_with_bearer
+from cvp_mcp.grpc.uri_fetch import delete_opener, map_url_error, post_json_with_bearer
 
 # Exact resource paths this helper may write. No query string, no prefixes.
 # Spec: docs/studios-phase2-spec.md, "Path allowlist (exact)". Anything absent
@@ -243,12 +243,23 @@ def delete_resource_config(
     except urllib.error.HTTPError as e:
         logging.error("resource_write: DELETE HTTP error %s", e.code)
         return None, f"http_error:{e.code}"
+    except urllib.error.URLError as e:
+        mapped = map_url_error(e)
+        if mapped:
+            logging.error("resource_write: DELETE %s", mapped)
+            return None, mapped
+        logging.error("resource_write: DELETE failed: %s", e)
+        return None, "resource_delete_failed"
     except Exception as e:
         logging.error("resource_write: DELETE failed: %s", e)
         return None, "resource_delete_failed"
 
     if len(raw) > _MAX_BYTES:
-        raw = raw[:_MAX_BYTES]
+        # Match POST: a truncated DELETE body is not a trustworthy ack.
+        logging.error(
+            "resource_write: DELETE response truncated above %s bytes", _MAX_BYTES
+        )
+        return None, f"truncated_to_{_MAX_BYTES}_bytes"
     text = raw.decode("utf-8", errors="replace").strip()
     if not text:
         logging.info("resource_write: DELETE %s workspace=%s -> ok", path, workspace_id)

@@ -102,7 +102,8 @@ def test_getsome_failure_falls_back_to_getone():
             )
 
     assert result["method"] == "getone"
-    assert "getsome_failed" in ",".join(result["warnings"])
+    assert "getsome_failed" in result["warnings"]
+    assert not any("not allowed" in w for w in result["warnings"])
     assert one.call_count == 2
     assert result["hits"] == 2
 

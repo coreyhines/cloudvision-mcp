@@ -137,3 +137,28 @@ def test_flow_get_stays_silent_on_a_healthy_idle_fabric():
             out = flow_member.flow_get()
     assert out["flows"] == []
     assert "warnings" not in out
+
+
+def test_flow_get_maps_resolve_exceptions_to_client_error():
+    with patch.object(flow_member, "env_datadict_from_os", lambda: dict(DD)):
+        with patch.object(
+            flow_member,
+            "resolve_device_to_serial",
+            side_effect=RuntimeError("resolve boom secret"),
+        ):
+            out = flow_member.flow_get(device_id="leaf1")
+    assert out == {"error": "flow_failed"}
+    assert "secret" not in repr(out)
+    assert "boom" not in repr(out)
+
+
+def test_flow_get_maps_transport_exceptions_to_client_error():
+    with patch.object(flow_member, "env_datadict_from_os", lambda: dict(DD)):
+        with patch.object(
+            flow_member,
+            "conn_get_flow_data",
+            side_effect=RuntimeError("transport boom secret"),
+        ):
+            out = flow_member.flow_get()
+    assert out == {"error": "flow_failed"}
+    assert "secret" not in repr(out)

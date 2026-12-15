@@ -4,6 +4,8 @@ import grpc
 from arista.endpointlocation.v1 import models, services
 from google.protobuf import wrappers_pb2 as wrappers
 
+from cvp_mcp.errors import sanitize_warning
+
 from .models import EndpointLookupResult
 from .utils import RPC_TIMEOUT, convert_response_to_endpoint_location
 
@@ -104,7 +106,7 @@ def grpc_endpoints_for_search_keys(
         return _grpc_endpoints_via_getsome(stub, keys)
     except grpc.RpcError as e:
         logging.error("EndpointLocation GetSome failed: %s", e)
-        warnings = [f"getsome_failed:{e}"]
+        warnings = [sanitize_warning("getsome_failed", log_exc=e)]
         endpoints: list = []
         hits = 0
         keys_to_try = keys[:max_getone_keys]

@@ -34,12 +34,24 @@ class _AllowlistRedirect(urllib.request.HTTPRedirectHandler):
     host would otherwise carry the ``Authorization`` header to any host —
     including one the initial allowlist would have rejected. Re-check the
     scheme+host of each hop and refuse when it is not allowlisted.
+
+    Write methods (POST/PUT/PATCH/DELETE) refuse redirects entirely, matching
+    the async aiohttp ``allow_redirects=False`` policy. A same-host 302 would
+    otherwise rewrite POST→GET and let a GET body look like write success.
     """
+
+    _NO_REDIRECT_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
     def __init__(self, cvp_endpoint: str | None):
         self._cvp_endpoint = cvp_endpoint
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        method = req.get_method() if req is not None else "GET"
+        if method in self._NO_REDIRECT_METHODS:
+            logging.error(
+                "URI fetch redirect refused for %s (async parity): %s", method, newurl
+            )
+            raise urllib.error.URLError(f"redirect_refused:{newurl}")
         if not is_uri_host_allowed(newurl, self._cvp_endpoint):
             logging.error(
                 "URI fetch redirect blocked (host not allowlisted): %s", newurl
@@ -48,6 +60,19 @@ class _AllowlistRedirect(urllib.request.HTTPRedirectHandler):
             # redirect_host_not_allowed instead of http_error:3xx.
             raise urllib.error.URLError(f"redirect_host_not_allowed:{newurl}")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def map_url_error(exc: urllib.error.URLError) -> str:
+    """Map guarded redirect URLErrors to stable client codes.
+
+    Returns an empty string when the error is not a known redirect refusal.
+    """
+    reason = str(getattr(exc, "reason", exc))
+    if reason.startswith("redirect_host_not_allowed:"):
+        return "redirect_host_not_allowed"
+    if reason.startswith("redirect_refused:"):
+        return "http_error:redirect_refused"
+    return ""
 
 
 def _build_opener(
@@ -103,9 +128,9 @@ def fetch_uri_with_bearer(
         logging.error("URI fetch HTTP error: %s %s", e.code, uri)
         return None, f"http_error:{e.code}"
     except urllib.error.URLError as e:
-        reason = str(getattr(e, "reason", e))
-        if reason.startswith("redirect_host_not_allowed:"):
-            return None, "redirect_host_not_allowed"
+        mapped = map_url_error(e)
+        if mapped:
+            return None, mapped
         logging.error("URI fetch error: %s %s", uri, e)
         return None, "uri_fetch_failed"
     except Exception as e:
@@ -352,9 +377,9 @@ def post_json_with_bearer(
         logging.error("POST HTTP error: %s %s", e.code, uri)
         return None, f"http_error:{e.code}"
     except urllib.error.URLError as e:
-        reason = str(getattr(e, "reason", e))
-        if reason.startswith("redirect_host_not_allowed:"):
-            return None, "redirect_host_not_allowed"
+        mapped = map_url_error(e)
+        if mapped:
+            return None, mapped
         logging.error("POST error: %s %s", uri, e)
         return None, "uri_post_failed"
     except Exception as e:
@@ -414,9 +439,9 @@ def post_raw_with_bearer(
         logging.error("POST HTTP error: %s %s", e.code, uri)
         return None, f"http_error:{e.code}"
     except urllib.error.URLError as e:
-        reason = str(getattr(e, "reason", e))
-        if reason.startswith("redirect_host_not_allowed:"):
-            return None, "redirect_host_not_allowed"
+        mapped = map_url_error(e)
+        if mapped:
+            return None, mapped
         logging.error("POST raw error: %s %s", uri, e)
         return None, "uri_post_failed"
     except Exception as e:

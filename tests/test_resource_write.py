@@ -395,3 +395,22 @@ def test_delete_parses_json_response():
     assert err is None
     assert obj == {}
     assert mock_open.call_count == 1
+
+
+def test_delete_refuses_truncated_body():
+    """Oversized DELETE bodies must fail closed like POST, not silent-slice."""
+    with (
+        patch.object(resource_write, "_MAX_BYTES", 20),
+        patch("urllib.request.urlopen") as mock_open,
+    ):
+        mock_resp = mock_open.return_value.__enter__.return_value
+        mock_resp.read.return_value = b"{" + (b"x" * 50)
+        obj, err = resource_write.delete_resource_config(
+            BASE,
+            WORKSPACE_PATH,
+            {"key.workspaceId": "ws-mcp-1"},
+            TOKEN,
+            cvp_endpoint=CVP,
+        )
+    assert obj is None
+    assert err == "truncated_to_20_bytes"

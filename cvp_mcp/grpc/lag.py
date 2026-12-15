@@ -179,8 +179,9 @@ def _connector_lag_maps(
             live_warnings.append(
                 sanitize_warning("live_member_status_unavailable", log_exc=e)
             )
-    if not live and not live_warnings:
-        live_warnings.append("live_member_status_unavailable")
+    # An empty live map after a successful read means no members are bundled
+    # right now — that is not unavailability. Only the exception path above
+    # sets live_member_status_unavailable.
     if live and not phy_cfg:
         # Bundled members exist, so configured membership must too: an empty
         # config map means that path was unreadable, not that nothing is set.

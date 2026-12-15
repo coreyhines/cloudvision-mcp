@@ -10,6 +10,7 @@ from cloudvision.Connector.codec import Wildcard
 from cloudvision.Connector.grpc_client import GRPCClient
 
 from cvp_mcp.env import normalize_api_token
+from cvp_mcp.errors import sanitize_warning
 from cvp_mcp.grpc.connector import (
     get_device_path_keyed,
 )
@@ -157,7 +158,7 @@ def grpc_get_interfaces(datadict: dict[str, Any], device_id: str) -> dict[str, A
             data_source="connector:device:Sysdb/interface",
             coverage="none",
             items=[],
-            warnings=[str(e)],
+            warnings=[sanitize_warning("interfaces_failed", log_exc=e)],
         )
 
 
@@ -223,7 +224,7 @@ def grpc_get_vlans(datadict: dict[str, Any], device_id: str) -> dict[str, Any]:
             warnings.extend(path_failures)
     except Exception as e:
         logging.error("get_vlans: %s", e)
-        warnings.append(str(e))
+        warnings.append(sanitize_warning("vlans_failed", log_exc=e))
 
     cov = "partial" if warnings or not rows else "full"
     if not rows:
@@ -375,7 +376,7 @@ def grpc_get_ip_interfaces(datadict: dict[str, Any], device_id: str) -> dict[str
             warnings.extend(path_failures)
     except Exception as e:
         logging.error("get_ip_interfaces: %s", e)
-        warnings.append(str(e))
+        warnings.append(sanitize_warning("ip_interfaces_failed", log_exc=e))
 
     cov = "partial" if warnings or not items else "full"
     if not items:

@@ -136,13 +136,31 @@ def test_fetch_uri_with_bearer_refuses_cross_host_redirect():
             req, None, 302, "Found", {}, "https://evil.example.net/steal"
         )
     assert "redirect_host_not_allowed:" in str(excinfo.value.reason)
-    # Same-host redirect passes through to the default handler behavior.
+    # Same-host GET redirect passes through to the default handler behavior.
     assert (
         handler.redirect_request(
             req, None, 302, "Found", {}, "https://cvp.example.com/config/2"
         )
         is not None
     )
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+def test_write_methods_refuse_same_host_redirect(method):
+    """Sync writes must match async allow_redirects=False (no POST→GET rewrite)."""
+    from urllib.error import URLError
+
+    handler = uri_fetch._AllowlistRedirect("cvp.example.com")
+    req = uri_fetch.urllib.request.Request(
+        "https://cvp.example.com/api/resources/studio/v1/InputsConfig",
+        data=b"{}",
+        method=method,
+    )
+    with pytest.raises(URLError) as excinfo:
+        handler.redirect_request(
+            req, None, 302, "Found", {}, "https://cvp.example.com/elsewhere"
+        )
+    assert "redirect_refused:" in str(excinfo.value.reason)
 
 
 @pytest.mark.real_uri_opener
@@ -333,3 +351,20 @@ def test_post_raw_with_bearer_refuses_truncated_body():
         )
     assert text is None
     assert err == "truncated_to_10_bytes"
+
+
+def test_post_json_maps_redirect_refused():
+    from urllib.error import URLError
+
+    with patch.object(uri_fetch, "_build_opener") as mock_build:
+        mock_build.return_value.open.side_effect = URLError(
+            "redirect_refused:https://cvp.example.com/x"
+        )
+        obj, err = uri_fetch.post_json_with_bearer(
+            "https://cvp.example.com/api/resources/studio/v1/InputsConfig",
+            {"key": "k"},
+            "token",
+            cvp_endpoint="cvp.example.com",
+        )
+    assert obj is None
+    assert err == "http_error:redirect_refused"

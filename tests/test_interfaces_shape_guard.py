@@ -63,3 +63,27 @@ def test_interfaces_carry_their_own_description_not_a_neighbours():
     by_name = {row["interface_name"]: row for row in result["items"]}
     assert by_name["Ethernet1"]["description"] == "ds1815 po1234"
     assert by_name["Ethernet2"]["description"] == "uplink"
+
+
+def test_interfaces_failure_uses_sanitized_warning():
+    with patch.object(
+        interfaces, "GRPCClient", MagicMock(side_effect=RuntimeError("secret boom"))
+    ):
+        result = interfaces.grpc_get_interfaces(
+            {"cvp": "cv:443", "cvtoken": "t"}, "SN1"
+        )
+
+    assert result["coverage"] == "none"
+    assert result["warnings"] == ["interfaces_failed"]
+    assert "secret" not in str(result)
+    assert "boom" not in str(result)
+
+
+def test_vlans_outer_failure_uses_sanitized_warning():
+    with patch.object(
+        interfaces, "GRPCClient", MagicMock(side_effect=RuntimeError("vlan secret"))
+    ):
+        result = interfaces.grpc_get_vlans({"cvp": "cv:443", "cvtoken": "t"}, "SN1")
+
+    assert "vlans_failed" in result["warnings"]
+    assert "secret" not in str(result)

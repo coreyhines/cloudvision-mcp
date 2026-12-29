@@ -33,7 +33,10 @@ from cvp_mcp.grpc.resource_write import (
     post_resource_config,
 )
 from cvp_mcp.grpc.studios import get_cvp_studio, get_cvp_workspace
-from cvp_mcp.grpc.uri_fetch import get_ndjson_all_values_with_bearer
+from cvp_mcp.grpc.uri_fetch import (
+    get_ndjson_all_values_with_bearer,
+    workspace_filter,
+)
 from cvp_mcp.write_access import (
     check_preview_token,
     preview_token,
@@ -280,6 +283,7 @@ def _load_root_inputs(
         cafile=datadict.get("cert"),
         cvp_endpoint=str(datadict.get("cvp") or ""),
         max_bytes=_NDJSON_MAX_BYTES,
+        partial_eq_filter=workspace_filter(workspace_id),
     )
     warnings = list(warnings or [])
     if err:

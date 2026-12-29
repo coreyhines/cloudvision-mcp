@@ -25,11 +25,12 @@ from cvp_mcp.grpc.inputs_digest import inputs_sha256
 from cvp_mcp.grpc.uri_fetch import (
     get_json_with_bearer,
     get_ndjson_all_values_with_bearer,
+    workspace_filter,
 )
 
 _MAINLINE_WORKSPACE_ID = ""
-# Live Studio/all on this CVaaS tenant is ~75 MiB (2026-08-21); 32 MiB truncated
-# before mainline (workspaceId="") rows appeared. Keep headroom under 128 MiB.
+# Unfiltered, Studio/all on this CVaaS tenant is 86 MB (2026-12-29), nearly all
+# of it workspace copies. Mainline alone is 3.5 MB, so always filter.
 _NDJSON_MAX_BYTES = 96_000_000
 _TEMPLATE_BODY_WARN_BYTES = 100_000
 # An /all stream with either of these markers lost rows: truncated against the
@@ -157,8 +158,18 @@ def _summarize_studio(value: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def get_cvp_studios(datadict: dict[str, Any]) -> dict[str, Any]:
-    """List studios from Studio/all (no template bodies)."""
+def _in_scope(
+    values: list[dict[str, Any]] | None, workspace_id: str | None
+) -> list[dict[str, Any]]:
+    """Drop rows the server filter should not have returned."""
+    wanted = {_MAINLINE_WORKSPACE_ID, workspace_id or _MAINLINE_WORKSPACE_ID}
+    return [v for v in values or [] if _studio_key_fields(v)[1] in wanted]
+
+
+def get_cvp_studios(
+    datadict: dict[str, Any], workspace_id: str | None = None
+) -> dict[str, Any]:
+    """List mainline studios, plus one workspace's own copies (no template bodies)."""
     token, base, warnings = _token_base(datadict)
     if "missing_token" in warnings or "missing_cvp" in warnings:
         return tool_envelope(
@@ -174,6 +185,7 @@ def get_cvp_studios(datadict: dict[str, Any]) -> dict[str, Any]:
         cafile=datadict.get("cert"),
         cvp_endpoint=str(datadict.get("cvp") or ""),
         max_bytes=_NDJSON_MAX_BYTES,
+        partial_eq_filter=workspace_filter(workspace_id),
     )
     warnings.extend(nd_warns)
     if err:
@@ -184,7 +196,7 @@ def get_cvp_studios(datadict: dict[str, Any]) -> dict[str, Any]:
             items=[],
             warnings=warnings,
         )
-    items = [_summarize_studio(v) for v in (values or [])]
+    items = [_summarize_studio(v) for v in _in_scope(values, workspace_id)]
     coverage = "full" if items else "none"
     if items and _stream_incomplete(warnings):
         # Rows the stream lost are gone; the list is not "everything".
@@ -289,7 +301,7 @@ def get_cvp_studio_inputs(
     studio_id: str,
     workspace_id: str | None = None,
 ) -> dict[str, Any]:
-    """Current studio inputs via Inputs/all client filter."""
+    """Current studio inputs from Inputs/all, one studio in one workspace."""
     warnings: list[str] = []
     sid = (studio_id or "").strip()
     wid = _MAINLINE_WORKSPACE_ID if workspace_id is None else str(workspace_id)
@@ -316,6 +328,7 @@ def get_cvp_studio_inputs(
         cafile=datadict.get("cert"),
         cvp_endpoint=str(datadict.get("cvp") or ""),
         max_bytes=_NDJSON_MAX_BYTES,
+        partial_eq_filter=workspace_filter(wid),
     )
     warnings.extend(nd_warns)
     if err:
@@ -441,8 +454,12 @@ def search_cvp_studio_templates(
     *,
     include_input_schema: bool = True,
     max_hits: int = 100,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
-    """Substring search over Studio/all parsed values (not StudioConfig/all)."""
+    """Substring search over Studio/all parsed values (not StudioConfig/all).
+
+    Searches mainline, plus one workspace's own copies when given.
+    """
     warnings: list[str] = []
     pat = pattern or ""
     if not pat:
@@ -470,6 +487,7 @@ def search_cvp_studio_templates(
         cafile=datadict.get("cert"),
         cvp_endpoint=str(datadict.get("cvp") or ""),
         max_bytes=_NDJSON_MAX_BYTES,
+        partial_eq_filter=workspace_filter(workspace_id),
     )
     warnings.extend(nd_warns)
     if err:
@@ -481,7 +499,7 @@ def search_cvp_studio_templates(
             warnings=warnings,
         )
     items: list[dict[str, Any]] = []
-    for value in values or []:
+    for value in _in_scope(values, workspace_id):
         if len(items) >= max_hits:
             warnings.append("max_hits_reached")
             break

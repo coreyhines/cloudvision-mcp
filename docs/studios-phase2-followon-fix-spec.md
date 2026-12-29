@@ -23,7 +23,7 @@ Make 2.1 tag assign and generic Inputs behave correctly on this CVaaS tenant:
 
 ## 1. AssignedTags read
 
-`GET /api/resources/studio/v1/AssignedTags/all` is the URL (live 200). Keep NDJSON `result.value` parse. No query-string filters.
+`GET /api/resources/studio/v1/AssignedTags/all` is the URL (live 200). Keep NDJSON `result.value` parse. No query-string filters: the server ignores them. Filter with a POST body (`partialEqFilter`), as `uri_fetch.workspace_filter` does (live check 2026-12-29).
 
 After a **complete** parse, client-filter `key.studioId` + `key.workspaceId`.
 

@@ -553,11 +553,13 @@ def _fetch_lldp_port_tree(
         port_name or Wildcard(),
     ]
     remote = remote_neighbor_key or Wildcard()
+    # The index is a number in the tree; the same digits as text match nothing.
+    index_key = int(remote) if remote_neighbor_key.isdecimal() else remote
     queries = [
         create_query([(path, keys)], device_id)
         for path, keys in (
             (port, ["name"]),
-            ([*port, "remoteSystem", remote], []),
+            ([*port, "remoteSystem", index_key], []),
             ([*port, "remoteSystemByMsap", remote], []),
         )
     ]

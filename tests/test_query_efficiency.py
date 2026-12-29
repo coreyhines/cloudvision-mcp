@@ -95,6 +95,13 @@ def test_lldp_same_neighbor_in_both_buckets_is_one_row():
     assert len(_lldp(client)["items"]) == 1
 
 
+def test_lldp_neighbor_index_is_sent_as_a_number():
+    with patch.object(lldp, "create_query") as create_query:
+        _lldp(_client([]), port_name="Ethernet8", remote_neighbor_key="4")
+    paths = [call.args[0][0][0] for call in create_query.call_args_list]
+    assert [p[-1] for p in paths if p[-2] == "remoteSystem"] == [4]
+
+
 def test_lldp_neighbor_key_keeps_a_neighbor_only_in_the_msap_bucket():
     client = _client(
         [_notif([*_PORTS, "Ethernet1", "remoteSystemByMsap", "x"], _neighbor("a"))]

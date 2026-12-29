@@ -39,7 +39,7 @@ The sanctioned pattern for a root row is 2.0 `studios_write.set_description`: re
 | Module | `cvp_mcp/grpc/studio_mss_inputs.py` |
 | Tests | `tests/test_studio_mss_inputs.py` |
 | Endpoint | `POST /api/resources/studio/v1/InputsConfig` with `key.path.values: []` |
-| Read | `POST /api/resources/studio/v1/Inputs/all` with `partialEqFilter` on mainline and the draft workspace, client-filter `studioId`, root key, overlay-then-mainline (same as `studios_write._load_root_inputs`, parameterised by studio) |
+| Read | `POST /api/resources/studio/v1/Inputs/all` with `partialEqFilter` on `studioId` for mainline and the draft workspace, client-filter root key, overlay-then-mainline (same as `studios_write._load_root_inputs`, parameterised by studio) |
 | Digest | `inputs_sha256`: SHA-256 hex of `json.dumps(document, sort_keys=True, separators=(",", ":"), default=str)` |
 | CAS parameter | `expected_inputs_sha256: str` (**required**; `""` refused) |
 | Envelope flag | `posted_at_root: true` |

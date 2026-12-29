@@ -263,7 +263,7 @@ and merging in the client — **not** in v1.
 
 | | |
 | --- | --- |
-| **Endpoint** | `GET /api/resources/studio/v1/Studio/all` |
+| **Endpoint** | `POST /api/resources/studio/v1/Studio/all` with a `partialEqFilter` on the workspace |
 | **Parameters** | none in v1 (optional later: `workspace_id`) |
 | **Returns** | `tool_envelope(items=[{studio_id, workspace_id, display_name, description, created_by, last_modified_at, template_type, immutable, from_package, in_use}], data_source="resource_api:studio.v1")` |
 | **Omit** | `template` body / large nested template object |
@@ -288,7 +288,7 @@ Current **instance** values (schema ≠ values). Required so later writes are no
 
 | | |
 | --- | --- |
-| **Endpoint (v1)** | `GET /api/resources/studio/v1/Inputs/all` then **client-filter** by `studio_id` + `workspace_id` (and optional path) |
+| **Endpoint (v1)** | `POST /api/resources/studio/v1/Inputs/all` with a `partialEqFilter` on `studioId` and `workspaceId` (an unfiltered read is refused) |
 | **Why not keyed GET** | Keyed `GET .../Inputs?key.studioId=&key.workspaceId=` returns **400** `path cannot be nil`. Live keys include `"path": {}`. Encoding an empty path for keyed GET is unresolved (`key.path.values=` → 404). Ship filter-`/all` first. |
 | **Parameters** | `studio_id: str`, `workspace_id: str \| None = None` (mainline default `""`) |
 | **Wire** | `inputs` is a **JSON string** on the resource; parse once to an object for the envelope |
@@ -302,7 +302,7 @@ Finds studios whose **source** (template body and/or input schema) mentions a pa
 
 | | |
 | --- | --- |
-| **Endpoint** | `GET /api/resources/studio/v1/Studio/all` (mainline + others). **Do not** use `StudioConfig/all` for mainline search — that stream has **no** empty-`workspaceId` rows on this tenant. |
+| **Endpoint** | `POST /api/resources/studio/v1/Studio/all` with a `partialEqFilter` on the workspace. **Do not** use `StudioConfig/all` for mainline search — that stream has **no** empty-`workspaceId` rows on this tenant. |
 | **Parameters** | `pattern: str` (literal substring, case-sensitive v1), `include_input_schema: bool = True`, `max_hits: int = 100` |
 | **Walk** | Recursive strings on parsed `result.value` via NDJSON helper; `json_path` uses dotted keys + `[n]` for lists. |
 | **Returns** | `items[]`: `{studio_id, workspace_id, display_name, json_path, snippet, in_template: bool}` |
@@ -316,8 +316,8 @@ JSON paths so UI labels are not mistaken for rendered CLI.
 
 | | |
 | --- | --- |
-| **Endpoint** | `POST /api/resources/workspace/v1/Workspace/all` with a `partialEqFilter`; plain GET for `all` |
-| **Parameters** | `state`: `pending` (default), `submitted`, `abandoned`, `conflicts`, `rolled_back` or `all` |
+| **Endpoint** | `POST /api/resources/workspace/v1/Workspace/all` with a `partialEqFilter` on the state |
+| **Parameters** | `state`: `pending` (default), `submitted`, `abandoned`, `conflicts` or `rolled_back` |
 | **Returns** | `items[]` with snake_case `state`, `cc_ids` (from `ccIds`), and **build id / request id** fields as present — not full nested build blobs |
 
 #### `studios.get_workspace` / `studios.get_build`
@@ -400,11 +400,11 @@ Unit-test `get_ndjson_all_values_with_bearer` last-wins / invalid-line behaviour
 
 | Tool | Phase | HTTP (summary) |
 | --- | --- | --- |
-| `studios.list` | 1 | GET Studio/all (full NDJSON) |
+| `studios.list` | 1 | POST Studio/all, workspace filter |
 | `studios.get` | 1 | GET Studio keyed (mainline `workspaceId=""`) |
-| `studios.inputs` | 1 | GET Inputs/all + client filter |
-| `studios.search_templates` | 1 | GET Studio/all + client search |
-| `studios.list_workspaces` | 1 | POST Workspace/all with a `state` filter (default `pending`; `all` for every one) |
+| `studios.inputs` | 1 | POST Inputs/all, studio and workspace filter |
+| `studios.search_templates` | 1 | POST Studio/all, workspace filter + client search |
+| `studios.list_workspaces` | 1 | POST Workspace/all with a `state` filter (default `pending`) |
 | `studios.get_workspace` | 1 | GET Workspace keyed |
 | `studios.get_build` | 1 | GET WorkspaceBuild keyed |
 | `compliance.designed_config` | 1 | POST compliance GetConfig `DESIGNED_CONFIG` |

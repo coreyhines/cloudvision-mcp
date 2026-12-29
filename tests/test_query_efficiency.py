@@ -249,7 +249,6 @@ def _workspace(name: str, state: str) -> dict:
     [
         ((), [{"state": "WORKSPACE_STATE_PENDING"}], ["open"]),
         (("submitted",), [{"state": "WORKSPACE_STATE_SUBMITTED"}], ["done"]),
-        (("all",), None, ["open", "done"]),
     ],
 )
 def test_workspaces_filter_by_state(args, sent, listed):
@@ -267,8 +266,6 @@ def test_no_workspace_in_a_state_is_not_a_failure():
     empty = (None, "empty_response", [])
     with patch.object(studios, "get_ndjson_all_values_with_bearer", return_value=empty):
         none_open = studios.get_cvp_workspaces(_DATADICT)
-        broken = studios.get_cvp_workspaces(_DATADICT, "all")
-        invalid = studios.get_cvp_workspaces(_DATADICT, "bogus")
+        invalid = [studios.get_cvp_workspaces(_DATADICT, s) for s in ("bogus", "all")]
     assert (none_open["coverage"], none_open["warnings"]) == ("full", [])
-    assert (broken["coverage"], broken["warnings"]) == ("none", ["empty_response"])
-    assert invalid["warnings"] == ["invalid_state"]
+    assert [out["warnings"] for out in invalid] == [["invalid_state"]] * 2

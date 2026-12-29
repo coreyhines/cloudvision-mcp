@@ -328,9 +328,13 @@ def get_cvp_studio_inputs(
         cafile=datadict.get("cert"),
         cvp_endpoint=str(datadict.get("cvp") or ""),
         max_bytes=_NDJSON_MAX_BYTES,
-        partial_eq_filter=workspace_filter(wid),
+        partial_eq_filter=workspace_filter(wid, sid),
     )
     warnings.extend(nd_warns)
+    if err == "empty_response":
+        # The server sends an empty body when this studio has no inputs.
+        values, err = [], None
+        warnings.append("no_studio_inputs")
     if err:
         warnings.append(err)
         return tool_envelope(
@@ -570,21 +574,21 @@ WORKSPACE_STATES = ("pending", "submitted", "abandoned", "conflicts", "rolled_ba
 def get_cvp_workspaces(
     datadict: dict[str, Any], state: str | None = "pending"
 ) -> dict[str, Any]:
-    """Workspaces in one state, or every workspace ever made with ``all``.
+    """Workspaces in one state, open ones by default.
 
-    Open ones are the default: a tenant keeps thousands of finished
-    workspaces, and nothing day to day needs them.
+    There is no way to ask for every state at once: a tenant keeps thousands
+    of finished workspaces, and that read is not filtered on the server.
     """
     wanted = (state or "pending").strip().lower()
-    if wanted != "all" and wanted not in WORKSPACE_STATES:
+    if wanted not in WORKSPACE_STATES:
         return tool_envelope(
             data_source="resource_api:workspace.v1",
             coverage="none",
             items=[],
             warnings=["invalid_state"],
-            obj={"valid_states": [*WORKSPACE_STATES, "all"]},
+            obj={"valid_states": [*WORKSPACE_STATES]},
         )
-    state_name = None if wanted == "all" else f"WORKSPACE_STATE_{wanted.upper()}"
+    state_name = f"WORKSPACE_STATE_{wanted.upper()}"
     token, base, warnings = _token_base(datadict)
     if warnings:
         return tool_envelope(
@@ -600,10 +604,10 @@ def get_cvp_workspaces(
         cafile=datadict.get("cert"),
         cvp_endpoint=str(datadict.get("cvp") or ""),
         max_bytes=_NDJSON_MAX_BYTES,
-        partial_eq_filter=[{"state": state_name}] if state_name else None,
+        partial_eq_filter=[{"state": state_name}],
     )
     warnings.extend(nd_warns)
-    if state_name and err == "empty_response":
+    if err == "empty_response":
         # The server sends an empty body when no workspace is in this state.
         values, err = [], None
     if err:
@@ -615,10 +619,9 @@ def get_cvp_workspaces(
             warnings=warnings,
         )
     items = [_summarize_workspace(v) for v in (values or [])]
-    if state_name:
-        items = [item for item in items if item["state"] == state_name]
+    items = [item for item in items if item["state"] == state_name]
     # A clean read that finds nothing in one state is an answer, not a failure.
-    coverage = "full" if items or state_name else "none"
+    coverage = "full"
     if _stream_incomplete(warnings):
         coverage = "partial" if items else "none"
     return tool_envelope(

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -69,20 +71,75 @@ def test_all_reads_post_a_workspace_filter(
     # A GET query-string filter is ignored by the server.
     assert request.get_method() == "POST"
     assert request.get_header("Content-type") == "application/json"
+    if resource == "Inputs":
+        expected = [{"key": {**e["key"], "studioId": "s1"}} for e in expected]
     assert json.loads(request.data) == {"partialEqFilter": expected}
 
 
-def test_unfiltered_read_is_still_a_get() -> None:
-    _, request = _run(
-        lambda: uri_fetch.get_ndjson_all_values_with_bearer(
-            "https://cvp.example.com/api/resources/workspace/v1/Workspace/all",
-            "token",
-            cvp_endpoint="cvp.example.com",
-        ),
-        [_row("s1", "")],
+_ALL = "https://cvp.example.com/api/resources/studio/v1/Studio/all"
+
+
+@pytest.mark.parametrize(
+    "bad_filter",
+    [
+        None,
+        [],
+        [{}],
+        [{"key": {}}],
+        [{"key": {"workspaceId": None}}],
+        [{"key": {"workspaceID": "ws-1"}}],
+        [{"workspaceId": "ws-1"}],
+        [{"state": "PENDING"}],
+        [{"state": "WORKSPACE_STATE_UNSPECIFIED"}],
+        [_MAINLINE, {}],
+        [_MAINLINE, {"noSuchField": "x"}],
+    ],
+)
+@pytest.mark.parametrize(
+    "uri",
+    [_ALL, f"{_ALL}/", f"{_ALL}?partialEqFilter=x", _ALL.replace("/all", "/al%6C")],
+)
+def test_unfiltered_bulk_read_is_refused_before_it_is_sent(uri, bad_filter) -> None:
+    with patch.object(uri_fetch, "_build_opener") as build:
+        out = uri_fetch.get_ndjson_all_values_with_bearer(
+            uri, "token", cvp_endpoint="cvp.example.com", partial_eq_filter=bad_filter
+        )
+        single = uri_fetch.get_json_with_bearer(
+            uri, "token", cvp_endpoint="cvp.example.com"
+        )
+    build.assert_not_called()
+    assert out == (None, "unfiltered_bulk_read_refused", [])
+    assert single == (None, "unfiltered_bulk_read_refused")
+
+
+def test_bulk_read_filter_cannot_be_left_out() -> None:
+    with pytest.raises(TypeError):
+        uri_fetch.get_ndjson_all_values_with_bearer(_ALL, "token")
+
+
+def test_no_new_bulk_read_without_review() -> None:
+    """A new ``/all`` URL or studio gRPC client has to be added here on purpose.
+
+    ``Device/all`` does not go through the guarded helper: it is the last
+    fallback of a config lookup and the device list is short.
+    """
+    source = "\n".join(
+        p.read_text() for p in (Path(__file__).parents[1] / "cvp_mcp").rglob("*.py")
     )
-    assert request.get_method() == "GET"
-    assert request.data is None
+    assert set(re.findall(r"/api/resources/(\S+?/all)\b", source)) == {
+        "inventory/v1/Device/all",
+        "studio/v1/AssignedTags/all",
+        "studio/v1/Inputs/all",
+        "studio/v1/Studio/all",
+        "workspace/v1/Workspace/all",
+    }
+    assert not re.findall(r"(?:Studio|Inputs|AssignedTags|Workspace)\w*Stub", source)
+
+
+def test_no_inputs_for_a_studio_is_reported() -> None:
+    out, _ = _run(lambda: get_cvp_studio_inputs(_DATADICT, "s1"), [])
+    assert (out["coverage"], out["items"]) == ("none", [])
+    assert out["warnings"] == ["no_studio_inputs"]
 
 
 def test_list_and_search_drop_rows_from_other_workspaces() -> None:

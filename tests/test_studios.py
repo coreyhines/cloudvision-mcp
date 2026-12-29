@@ -173,7 +173,7 @@ def test_get_cvp_workspaces() -> None:
         "cvp_mcp.grpc.studios.get_ndjson_all_values_with_bearer",
         return_value=([value], None, []),
     ):
-        out = get_cvp_workspaces(_DATADICT, "all")
+        out = get_cvp_workspaces(_DATADICT, "submitted")
     assert out["items"][0]["workspace_id"] == "builtin-studios-v0.112-topology"
     assert out["items"][0]["state"] == "WORKSPACE_STATE_SUBMITTED"
     assert (
@@ -207,7 +207,7 @@ def test_incomplete_stream_reads_report_partial_coverage(warning) -> None:
         "cvp_mcp.grpc.studios.get_ndjson_all_values_with_bearer",
         return_value=([ws_value], None, [warning]),
     ):
-        workspaces_out = get_cvp_workspaces(_DATADICT, "all")
+        workspaces_out = get_cvp_workspaces(_DATADICT, "submitted")
     with patch(
         "cvp_mcp.grpc.studios.get_ndjson_all_values_with_bearer",
         return_value=([inputs_value], None, [warning]),

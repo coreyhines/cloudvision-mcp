@@ -7,6 +7,7 @@ import json
 import logging
 import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -93,6 +94,31 @@ delete_opener = _build_opener
 _orig_build_opener = _build_opener
 
 
+def _narrows(value: Any) -> bool:
+    """True when a filter entry holds at least one value to match on.
+
+    ``""`` counts: it is the mainline workspace id. ``{}`` and ``{"key": {}}``
+    match every row, so they are not a filter.
+    """
+    if isinstance(value, dict):
+        return any(_narrows(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_narrows(v) for v in value)
+    return value is not None
+
+
+def _is_unfiltered_bulk_read(uri: str, json_body: dict[str, Any] | None) -> bool:
+    """True for a Resource API ``/all`` read that would return every row."""
+    path = urllib.parse.urlsplit(uri.strip()).path
+    if not path.rstrip("/").endswith("/all"):
+        return False
+    entries = (json_body or {}).get("partialEqFilter")
+    # Entries are ORed, so one that matches everything undoes the others.
+    return not (
+        isinstance(entries, list) and entries and all(_narrows(e) for e in entries)
+    )
+
+
 def fetch_uri_with_bearer(
     uri: str,
     bearer_token: str,
@@ -107,6 +133,10 @@ def fetch_uri_with_bearer(
     Read ``uri`` with ``Authorization: Bearer``. Returns (text, error_message).
 
     GET, or POST when ``json_body`` is given (a filtered Resource API ``/all``).
+
+    An ``/all`` read without a filter is refused before anything is sent: on
+    this tenant one is up to 86 MB, and the server ignores a filter in a query
+    string, so a forgotten filter would otherwise go unnoticed.
     """
     if not uri or not uri.strip():
         return None, "empty_uri"
@@ -116,6 +146,9 @@ def fetch_uri_with_bearer(
     blocked = _check_uri_allowed(uri, cvp_endpoint)
     if blocked:
         return None, blocked
+    if _is_unfiltered_bulk_read(uri, json_body):
+        logging.error("Refused unfiltered bulk read: %s", uri)
+        return None, "unfiltered_bulk_read_refused"
 
     headers = {"Authorization": f"Bearer {bearer_token}"}
     data = None
@@ -259,25 +292,31 @@ def _resource_dedupe_key(value: dict[str, Any]) -> str | None:
     return None
 
 
-def workspace_filter(workspace_id: str | None = None) -> list[dict[str, Any]]:
+def workspace_filter(
+    workspace_id: str | None = None, studio_id: str | None = None
+) -> list[dict[str, Any]]:
     """``partialEqFilter`` for mainline plus, if given, one workspace.
 
+    ``studio_id`` narrows both to one studio.
+
     Mainline is workspace ``""``. It is always included because it normally has
-    rows, so callers can keep treating an empty answer as a failed read.
+    rows, so callers can keep treating an empty answer as a failed read. With
+    ``studio_id`` an empty answer can also mean the studio has no rows.
     """
     ids = dict.fromkeys(["", workspace_id or ""])
-    return [{"key": {"workspaceId": wid}} for wid in ids]
+    studio = {"studioId": studio_id} if studio_id else {}
+    return [{"key": {"workspaceId": wid, **studio}} for wid in ids]
 
 
 def get_ndjson_all_values_with_bearer(
     uri: str,
     bearer_token: str,
     *,
+    partial_eq_filter: list[dict[str, Any]],
     cafile: str | None = None,
     cvp_endpoint: str | None = None,
     max_bytes: int = 96_000_000,
     timeout_sec: float = 180.0,
-    partial_eq_filter: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]] | None, str | None, list[str]]:
     """
     Read a Resource API ``/all`` NDJSON stream and return every ``result.value``.
@@ -300,9 +339,7 @@ def get_ndjson_all_values_with_bearer(
         cvp_endpoint=cvp_endpoint,
         max_bytes=max_bytes,
         timeout_sec=timeout_sec,
-        json_body=(
-            {"partialEqFilter": partial_eq_filter} if partial_eq_filter else None
-        ),
+        json_body={"partialEqFilter": partial_eq_filter},
     )
     if err and not (text and err.startswith("truncated_to_")):
         return None, err, warnings

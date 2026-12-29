@@ -283,7 +283,7 @@ def _load_root_inputs(
         cafile=datadict.get("cert"),
         cvp_endpoint=str(datadict.get("cvp") or ""),
         max_bytes=_NDJSON_MAX_BYTES,
-        partial_eq_filter=workspace_filter(workspace_id),
+        partial_eq_filter=workspace_filter(workspace_id, studio_id),
     )
     warnings = list(warnings or [])
     if err:

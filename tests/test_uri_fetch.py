@@ -268,6 +268,7 @@ def test_get_ndjson_all_values_last_wins_and_skips_blank():
             "https://cvp.example.com/api/resources/studio/v1/Studio/all",
             "token",
             cvp_endpoint="cvp.example.com",
+            partial_eq_filter=uri_fetch.workspace_filter("ws-1"),
         )
     assert err is None
     assert values is not None
@@ -297,6 +298,7 @@ def test_get_ndjson_all_values_reports_same_key_collapse():
             "https://cvp.example.com/api/resources/studio/v1/AssignedTags/all",
             "token",
             cvp_endpoint="cvp.example.com",
+            partial_eq_filter=uri_fetch.workspace_filter("ws-1"),
         )
     assert err is None
     assert values == [{"key": {"studioId": "a", "workspaceId": ""}, "query": "two"}]
@@ -316,6 +318,7 @@ def test_get_ndjson_all_values_no_warning_when_keys_are_distinct():
             "https://cvp.example.com/api/resources/studio/v1/AssignedTags/all",
             "token",
             cvp_endpoint="cvp.example.com",
+            partial_eq_filter=uri_fetch.workspace_filter("ws-1"),
         )
     assert err is None
     assert len(values) == 2

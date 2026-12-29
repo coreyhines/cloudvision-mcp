@@ -207,9 +207,9 @@ def members() -> dict[str, MemberSpec]:
             properties={
                 "state": {
                     "type": "string",
-                    "enum": [*WORKSPACE_STATES, "all"],
+                    "enum": [*WORKSPACE_STATES],
                     "default": "pending",
-                    "description": "Workspace state; all is large and slow.",
+                    "description": "Workspace state.",
                 },
             },
             call=studios_list_workspaces,

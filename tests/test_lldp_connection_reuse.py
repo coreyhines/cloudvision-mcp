@@ -34,46 +34,6 @@ def _make_mock_cm(return_value=None):
 # ---------------------------------------------------------------------------
 
 
-def test_lldp_neighbors_uses_shared_client_not_new_connection():
-    """When _shared_client is provided, _get_path_with_client used, not _get_path."""
-    from cvp_mcp.grpc.lldp import grpc_get_lldp_neighbors
-
-    mock_client = MagicMock()
-    fake_snap = {"sysName": {"value": "peer-sw"}, "ethAddr": "aa:bb:cc:dd:ee:ff"}
-
-    with (
-        patch("cvp_mcp.grpc.lldp._get_path") as mock_get_path,
-        patch(
-            "cvp_mcp.grpc.lldp._get_path_with_client", return_value=fake_snap
-        ) as mock_gwc,
-    ):
-        grpc_get_lldp_neighbors(
-            _DATADICT,
-            "SERIAL1",
-            port_name="Ethernet3",
-            _shared_client=mock_client,
-        )
-
-    mock_get_path.assert_not_called()
-    mock_gwc.assert_called()
-    first_call = mock_gwc.call_args_list[0]
-    assert first_call[0][0] is mock_client
-
-
-def test_lldp_neighbors_without_shared_client_uses_get_path():
-    """When no _shared_client, the original _get_path (creates its own client) is used."""
-    from cvp_mcp.grpc.lldp import grpc_get_lldp_neighbors
-
-    with (
-        patch("cvp_mcp.grpc.lldp._get_path", return_value={}) as mock_get_path,
-        patch("cvp_mcp.grpc.lldp._get_path_with_client") as mock_gwc,
-    ):
-        grpc_get_lldp_neighbors(_DATADICT, "SERIAL1", port_name="Ethernet3")
-
-    mock_get_path.assert_called()
-    mock_gwc.assert_not_called()
-
-
 # ---------------------------------------------------------------------------
 # grpc_list_oper_up_physical_ports_for_lldp: _shared_client param
 # ---------------------------------------------------------------------------

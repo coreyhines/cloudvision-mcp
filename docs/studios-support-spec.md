@@ -316,8 +316,8 @@ JSON paths so UI labels are not mistaken for rendered CLI.
 
 | | |
 | --- | --- |
-| **Endpoint** | `GET /api/resources/workspace/v1/Workspace/all` |
-| **Parameters** | none in v1 |
+| **Endpoint** | `POST /api/resources/workspace/v1/Workspace/all` with a `partialEqFilter`; plain GET for `all` |
+| **Parameters** | `state`: `pending` (default), `submitted`, `abandoned`, `conflicts`, `rolled_back` or `all` |
 | **Returns** | `items[]` with snake_case `state`, `cc_ids` (from `ccIds`), and **build id / request id** fields as present — not full nested build blobs |
 
 #### `studios.get_workspace` / `studios.get_build`
@@ -404,7 +404,7 @@ Unit-test `get_ndjson_all_values_with_bearer` last-wins / invalid-line behaviour
 | `studios.get` | 1 | GET Studio keyed (mainline `workspaceId=""`) |
 | `studios.inputs` | 1 | GET Inputs/all + client filter |
 | `studios.search_templates` | 1 | GET Studio/all + client search |
-| `studios.list_workspaces` | 1 | GET Workspace/all |
+| `studios.list_workspaces` | 1 | POST Workspace/all with a `state` filter (default `pending`; `all` for every one) |
 | `studios.get_workspace` | 1 | GET Workspace keyed |
 | `studios.get_build` | 1 | GET WorkspaceBuild keyed |
 | `compliance.designed_config` | 1 | POST compliance GetConfig `DESIGNED_CONFIG` |

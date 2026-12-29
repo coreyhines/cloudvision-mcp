@@ -564,7 +564,27 @@ def _summarize_workspace(value: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def get_cvp_workspaces(datadict: dict[str, Any]) -> dict[str, Any]:
+WORKSPACE_STATES = ("pending", "submitted", "abandoned", "conflicts", "rolled_back")
+
+
+def get_cvp_workspaces(
+    datadict: dict[str, Any], state: str | None = "pending"
+) -> dict[str, Any]:
+    """Workspaces in one state, or every workspace ever made with ``all``.
+
+    Open ones are the default: a tenant keeps thousands of finished
+    workspaces, and nothing day to day needs them.
+    """
+    wanted = (state or "pending").strip().lower()
+    if wanted != "all" and wanted not in WORKSPACE_STATES:
+        return tool_envelope(
+            data_source="resource_api:workspace.v1",
+            coverage="none",
+            items=[],
+            warnings=["invalid_state"],
+            obj={"valid_states": [*WORKSPACE_STATES, "all"]},
+        )
+    state_name = None if wanted == "all" else f"WORKSPACE_STATE_{wanted.upper()}"
     token, base, warnings = _token_base(datadict)
     if warnings:
         return tool_envelope(
@@ -580,8 +600,12 @@ def get_cvp_workspaces(datadict: dict[str, Any]) -> dict[str, Any]:
         cafile=datadict.get("cert"),
         cvp_endpoint=str(datadict.get("cvp") or ""),
         max_bytes=_NDJSON_MAX_BYTES,
+        partial_eq_filter=[{"state": state_name}] if state_name else None,
     )
     warnings.extend(nd_warns)
+    if state_name and err == "empty_response":
+        # The server sends an empty body when no workspace is in this state.
+        values, err = [], None
     if err:
         warnings.append(err)
         return tool_envelope(
@@ -591,14 +615,18 @@ def get_cvp_workspaces(datadict: dict[str, Any]) -> dict[str, Any]:
             warnings=warnings,
         )
     items = [_summarize_workspace(v) for v in (values or [])]
-    coverage = "full" if items else "none"
-    if items and _stream_incomplete(warnings):
-        coverage = "partial"
+    if state_name:
+        items = [item for item in items if item["state"] == state_name]
+    # A clean read that finds nothing in one state is an answer, not a failure.
+    coverage = "full" if items or state_name else "none"
+    if _stream_incomplete(warnings):
+        coverage = "partial" if items else "none"
     return tool_envelope(
         data_source="resource_api:workspace.v1",
         coverage=coverage,
         items=items,
         warnings=warnings,
+        obj={"state": wanted},
     )
 
 

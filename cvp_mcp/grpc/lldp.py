@@ -3,35 +3,28 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
 import grpc
 from cloudvision.Connector.codec import Wildcard
-from cloudvision.Connector.grpc_client import GRPCClient
+from cloudvision.Connector.grpc_client import GRPCClient, create_query
 
 from cvp_mcp.env import cvp_credentials_missing_reasons, normalize_api_token
-from cvp_mcp.grpc.connector import get_device_path, serialize_cloudvision_data
+from cvp_mcp.errors import sanitize_warning
+from cvp_mcp.grpc.connector import (
+    get_device_path,
+    path_key,
+    serialize_cloudvision_data,
+)
 from cvp_mcp.grpc.envelope import tool_envelope
 from cvp_mcp.grpc.sysdb_parse import eos_name, flatten_nested_device_map
 
 # Primary tree: Sysdb/l2discovery/lldp/status/local/…/portStatus/<intf>/{remoteSystem,remoteSystemByMsap}/…
 # Aeris shows fixed instance ids, e.g. …/local/1/portStatus/Ethernet6/remoteSystem/1/
 LLDP_DATA_SOURCE = "connector:device:Sysdb/l2discovery/lldp"
-
-# Default interface names for broad discovery when no ``port_name`` is given.
-_LLDP_DEFAULT_PROBE_PORTS: tuple[str, ...] = (
-    "Ethernet6",
-    "Ethernet1",
-    "Ethernet2",
-    "Ethernet3",
-    "Ethernet4",
-    "Ethernet5",
-    "Ethernet7",
-    "Ethernet8",
-)
+LLDP_QUERY_FAILED = "lldp_query_failed"
 
 _LLDP_MED_KEYS: tuple[str, ...] = (
     "lldpMedCapabilities",
@@ -43,226 +36,6 @@ _LLDP_MED_KEYS: tuple[str, ...] = (
     "medLocation",
     "medInventory",
 )
-
-
-def _lldp_l2discovery_literal_local_paths(device_id: str) -> tuple[list[Any], ...]:
-    """
-    Connector often matches Aeris when ``local`` is a literal instance (``1``, ``0``),
-    not only ``Wildcard()`` under ``local``.
-    """
-    out: list[list[Any]] = []
-    for lid in ("1", "0"):
-        out.extend(
-            (
-                [
-                    device_id,
-                    "Sysdb",
-                    "l2discovery",
-                    "lldp",
-                    "status",
-                    "local",
-                    lid,
-                    "portStatus",
-                    Wildcard(),
-                ],
-                [
-                    device_id,
-                    "Sysdb",
-                    "l2discovery",
-                    "lldp",
-                    "status",
-                    "local",
-                    lid,
-                    "portStatus",
-                    Wildcard(),
-                    "remoteSystem",
-                    Wildcard(),
-                ],
-                [
-                    device_id,
-                    "Sysdb",
-                    "l2discovery",
-                    "lldp",
-                    "status",
-                    "local",
-                    lid,
-                    "portStatus",
-                    Wildcard(),
-                    "remoteSystemByMsap",
-                    Wildcard(),
-                ],
-            )
-        )
-    return tuple(out)
-
-
-def _lldp_l2discovery_literal_single_port(
-    device_id: str, port_name: str
-) -> tuple[list[Any], ...]:
-    """Like ``_lldp_l2discovery_literal_local_paths`` but fixed ``portStatus/<port>``."""
-    out: list[list[Any]] = []
-    for lid in ("1", "0"):
-        out.extend(
-            (
-                [
-                    device_id,
-                    "Sysdb",
-                    "l2discovery",
-                    "lldp",
-                    "status",
-                    "local",
-                    lid,
-                    "portStatus",
-                    port_name,
-                ],
-                [
-                    device_id,
-                    "Sysdb",
-                    "l2discovery",
-                    "lldp",
-                    "status",
-                    "local",
-                    lid,
-                    "portStatus",
-                    port_name,
-                    "remoteSystem",
-                    Wildcard(),
-                ],
-                [
-                    device_id,
-                    "Sysdb",
-                    "l2discovery",
-                    "lldp",
-                    "status",
-                    "local",
-                    lid,
-                    "portStatus",
-                    port_name,
-                    "remoteSystemByMsap",
-                    Wildcard(),
-                ],
-            )
-        )
-    return tuple(out)
-
-
-def _lldp_paths_sysdb_first_no_serial(
-    *,
-    ports: tuple[str, ...] | None = None,
-    include_wildcard_portstatus: bool = True,
-) -> tuple[list[Any], ...]:
-    """
-    Paths starting at ``Sysdb`` with no leading serial in ``pathElts``.
-
-    The Connector ``Query`` already sets ``dataset.name`` to the device serial; some
-    Arista docs and UIs show Telemetry paths as ``/Sysdb/...`` (device scope separate).
-    If ``Get`` returns empty keys for ``[serial, Sysdb, ...]`` but Telemetry shows data,
-    try these before the serial-prefixed variants.
-    """
-    out: list[list[Any]] = []
-    port_list = ports if ports is not None else _LLDP_DEFAULT_PROBE_PORTS
-    for port in port_list:
-        for lid in ("1", "0"):
-            base = [
-                "Sysdb",
-                "l2discovery",
-                "lldp",
-                "status",
-                "local",
-                lid,
-                "portStatus",
-                port,
-            ]
-            out.extend(
-                (
-                    base + ["remoteSystem", "1"],
-                    base + ["remoteSystem", Wildcard()],
-                    base + ["remoteSystemByMsap", Wildcard()],
-                )
-            )
-    if include_wildcard_portstatus:
-        out.append(
-            [
-                "Sysdb",
-                "l2discovery",
-                "lldp",
-                "status",
-                "local",
-                Wildcard(),
-                "portStatus",
-                Wildcard(),
-            ]
-        )
-    return tuple(out)
-
-
-def _lldp_telemetry_browser_leaf_paths(
-    device_id: str,
-    *,
-    ports: tuple[str, ...] | None = None,
-) -> tuple[list[Any], ...]:
-    """
-    Telemetry Browser uses concrete ``portStatus/<intf>/…`` segments. Connector
-    ``Get`` may return no keys for ``portStatus/*`` while literal interface names work
-    (see Aeris path …/portStatus/Ethernet6/remoteSystem/1/).
-    """
-    out: list[list[Any]] = []
-    port_list = ports if ports is not None else _LLDP_DEFAULT_PROBE_PORTS
-    for port in port_list:
-        for lid in ("1", "0"):
-            base = [
-                device_id,
-                "Sysdb",
-                "l2discovery",
-                "lldp",
-                "status",
-                "local",
-                lid,
-                "portStatus",
-                port,
-            ]
-            out.extend(
-                (
-                    base + ["remoteSystem", "1"],
-                    base + ["remoteSystem", Wildcard()],
-                    base + ["remoteSystemByMsap", Wildcard()],
-                )
-            )
-    return tuple(out)
-
-
-def _lldp_paths_for_port_name(
-    device_id: str, port_name: str, remote_neighbor_key: str
-) -> tuple[list[Any], ...]:
-    """User-supplied port (and optional remote index) matching Telemetry Browser."""
-    port_name = (port_name or "").strip()
-    if not port_name:
-        return ()
-    rk = (remote_neighbor_key or "").strip()
-    out: list[list[Any]] = []
-    for lid in ("1", "0"):
-        base = [
-            device_id,
-            "Sysdb",
-            "l2discovery",
-            "lldp",
-            "status",
-            "local",
-            lid,
-            "portStatus",
-            port_name,
-        ]
-        out.extend(
-            (
-                base + ["remoteSystemByMsap", Wildcard()],
-                base + ["remoteSystem", Wildcard()],
-            )
-        )
-        if rk:
-            out.append(base + ["remoteSystem", rk])
-        else:
-            out.append(base + ["remoteSystem", "1"])
-    return tuple(out)
 
 
 def _cvp_addr(datadict: dict[str, Any]) -> str:
@@ -634,24 +407,6 @@ def parse_lldp_flat_to_items(flat: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
-def _infer_ethernet_port_count(model: str) -> int:
-    """Best-effort Ethernet port cap from CVP model string (for bulk LLDP sweeps)."""
-    m = (model or "").upper()
-    if re.search(r"720XP-48|48TXH|CCS-720XP-48", m):
-        return 48
-    if re.search(r"720XP-24|-24ZY4|CCS-720XP-24", m):
-        return 24
-    if re.search(r"710P|710-P|16P", m):
-        return 16
-    if re.search(r"AWE-5310|5310", m):
-        return 32
-    if "7050" in m or "7160" in m or "7280" in m:
-        return 52
-    if "O-235" in m or "OUTDOOR" in m:
-        return 8
-    return 48
-
-
 def _local_interface_from_path_hint(path_hint: str) -> str:
     """Extract ``EthernetN`` from a Connector path hint when rows lack ``local_interface``."""
     parts = (path_hint or "").split("/")
@@ -662,103 +417,6 @@ def _local_interface_from_path_hint(path_hint: str) -> str:
     if idx + 1 < len(parts):
         return parts[idx + 1]
     return ""
-
-
-def _dedupe_lldp_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    seen: set[tuple[str, ...]] = set()
-    out: list[dict[str, Any]] = []
-    for row in items:
-        key = (
-            str(row.get("local_interface") or ""),
-            str(row.get("neighbor_key") or ""),
-            str(row.get("eth_addr") or ""),
-            str(row.get("system_name") or ""),
-            str(row.get("remote_chassis_id") or ""),
-        )
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(row)
-    out.sort(
-        key=lambda r: (r.get("local_interface") or "", r.get("neighbor_key") or "")
-    )
-    return out
-
-
-def _lldp_full_tree_candidate_paths(device_id: str) -> tuple[list[Any], ...]:
-    """Wildcard paths that may return the entire ``portStatus`` tree in one Get."""
-    return (
-        [
-            device_id,
-            "Sysdb",
-            "l2discovery",
-            "lldp",
-            "status",
-            "local",
-            Wildcard(),
-            "portStatus",
-            Wildcard(),
-        ],
-        [
-            device_id,
-            "Sysdb",
-            "l2discovery",
-            "lldp",
-            "status",
-            "local",
-            Wildcard(),
-            "portStatus",
-            Wildcard(),
-            "remoteSystem",
-            Wildcard(),
-        ],
-        [
-            device_id,
-            "Sysdb",
-            "l2discovery",
-            "lldp",
-            "status",
-            "local",
-            Wildcard(),
-            "portStatus",
-            Wildcard(),
-            "remoteSystemByMsap",
-            Wildcard(),
-        ],
-        *_lldp_l2discovery_literal_local_paths(device_id),
-    )
-
-
-def _lldp_bulk_port_names(
-    datadict: dict[str, Any],
-    device_id: str,
-    *,
-    device_model: str = "",
-    _shared_client: Any = None,
-) -> tuple[list[str], list[str]]:
-    """Candidate local ports for a bulk LLDP sweep (oper-up first, then model range)."""
-    from cvp_mcp.grpc.interfaces import grpc_list_oper_up_physical_ports_for_lldp
-
-    warnings: list[str] = []
-    cap = _infer_ethernet_port_count(device_model)
-    raw_ports, port_warns = grpc_list_oper_up_physical_ports_for_lldp(
-        datadict, device_id, _shared_client=_shared_client
-    )
-    warnings.extend(port_warns)
-    oper_up = [
-        p
-        for p in raw_ports
-        if p.startswith("Ethernet")
-        or p.startswith("Management")
-        or p.startswith("Port-Channel")
-    ]
-    if oper_up:
-        ethernet = [p for p in oper_up if p.startswith("Ethernet")]
-        if ethernet:
-            return ethernet[:cap], warnings
-        return oper_up, warnings
-    warnings.append("bulk_lldp_fallback_ethernet_range")
-    return [f"Ethernet{i}" for i in range(1, cap + 1)], warnings
 
 
 def _fetch_lldp_snapshot(
@@ -859,193 +517,116 @@ def _parse_lldp_remote_leaf(flat: dict[str, Any]) -> list[dict[str, Any]]:
     return _parse_l2discovery_remote_leaf(flat)
 
 
-def _grpc_get_lldp_neighbors_bulk(
-    datadict: dict[str, Any],
-    device_id: str,
-    *,
-    device_model: str = "",
-    _shared_client: Any = None,
-) -> dict[str, Any]:
-    """Sweep all candidate ports; avoid first-path-wins on a single ``remoteLeaf`` neighbor."""
-    warnings: list[str] = []
+def _legacy_lldp_paths() -> tuple[list[Any], ...]:
+    """Trees used before ``l2discovery``; tried only when that tree is absent.
 
-    flat, path_used = _fetch_lldp_snapshot(
-        datadict,
-        device_id,
-        _lldp_full_tree_candidate_paths(device_id),
-        _shared_client=_shared_client,
+    No leading serial: the query names the device, and a repeated serial makes
+    the server return nothing.
+    """
+    return (
+        ["Sysdb", "lldp", "status", "neighborStatus", Wildcard()],
+        ["Sysdb", "lldp", "status", "neighborTable", Wildcard()],
+        ["Sysdb", "lldp", "status", Wildcard()],
+        ["Smash", "lldp", Wildcard()],
     )
-    tree_items = parse_lldp_flat_to_items(flat)
-    local_ports = {
-        r.get("local_interface") for r in tree_items if r.get("local_interface")
-    }
-    if len(local_ports) > 1:
-        return _envelope_from_lldp_snapshot(device_id, flat, path_used)
 
-    ports, port_warns = _lldp_bulk_port_names(
-        datadict,
-        device_id,
-        device_model=device_model,
-        _shared_client=_shared_client,
-    )
-    warnings.extend(port_warns)
-    merged: list[dict[str, Any]] = []
-    paths_used: list[str] = []
-    ports_with_neighbors = 0
 
-    def _collect_port(port: str, client: Any) -> None:
-        nonlocal ports_with_neighbors
-        sub = _grpc_get_lldp_neighbors_probe(
-            datadict,
-            device_id,
-            port_name=port,
-            remote_neighbor_key="",
-            _shared_client=client,
+def _fetch_lldp_port_tree(
+    client: Any, device_id: str, port_name: str = "", remote_neighbor_key: str = ""
+) -> dict[str, dict[str, Any]]:
+    """Every LLDP neighbor of a device (or one port) in a single request.
+
+    Returns ``{port: {"remoteSystem": {index: attributes}}}``. A port with no
+    neighbor is present with no buckets, so an empty dict means the device has
+    no such tree, not that it has no neighbors. Nodes are keyed by notification
+    path: one neighbor arrives as several notifications, and one port can have
+    several neighbors, so a plain merge would mix them.
+    """
+    port = [
+        "Sysdb",
+        "l2discovery",
+        "lldp",
+        "status",
+        "local",
+        Wildcard(),
+        "portStatus",
+        port_name or Wildcard(),
+    ]
+    remote = remote_neighbor_key or Wildcard()
+    # The index is a number in the tree; the same digits as text match nothing.
+    index_key = int(remote) if remote_neighbor_key.isdecimal() else remote
+    queries = [
+        create_query([(path, keys)], device_id)
+        for path, keys in (
+            (port, ["name"]),
+            ([*port, "remoteSystem", index_key], []),
+            ([*port, "remoteSystemByMsap", remote], []),
         )
-        sub_items = sub.get("items") if isinstance(sub, dict) else None
-        if not sub_items:
-            return
-        ports_with_neighbors += 1
-        hint = (sub.get("object") or {}).get("path_hint") or ""
-        if hint:
-            paths_used.append(hint)
-        for row in sub_items:
-            if not isinstance(row, dict):
+    ]
+    ports: dict[str, dict[str, Any]] = {}
+    for batch in client.get(queries):
+        for notif in batch["notifications"]:
+            path = [path_key(x) for x in notif.get("path_elements") or []]
+            if len(path) < len(port):
                 continue
-            if not row.get("local_interface"):
-                row = {**row, "local_interface": port}
-            merged.append(row)
-
-    if _shared_client is not None:
-        for port in ports:
-            _collect_port(port, _shared_client)
-    else:
-        with _make_lldp_client(datadict) as client:
-            for port in ports:
-                _collect_port(port, client)
-
-    items = _dedupe_lldp_items(merged)
-    obj: dict[str, Any] = {
-        "bulk_sweep": True,
-        "ports_probed": len(ports),
-        "ports_with_neighbors": ports_with_neighbors,
-        "path_hints": paths_used[:20],
-    }
-    if not items:
-        warnings.append("no_lldp_data_at_known_paths")
-        cov = "none"
-    elif ports_with_neighbors <= 1 and len(ports) > 1:
-        cov = "partial"
-    else:
-        cov = "full"
-    logging.info(
-        "lldp bulk sweep: device=%s ports_probed=%s ports_with_neighbors=%s items=%s",
-        device_id,
-        len(ports),
-        ports_with_neighbors,
-        len(items),
-    )
-    return tool_envelope(
-        device_id=device_id,
-        data_source=LLDP_DATA_SOURCE,
-        coverage=cov,
-        items=items,
-        obj=obj,
-        warnings=warnings,
-    )
+            node = ports.setdefault(path[len(port) - 1], {})
+            if len(path) == len(port) + 2:
+                bucket, index = path[-2:]
+                updates = serialize_cloudvision_data(notif["updates"])
+                node.setdefault(bucket, {}).setdefault(index, {}).update(updates)
+    for node in ports.values():
+        # Both buckets describe the same neighbors; keep one.
+        if node.get("remoteSystem"):
+            node.pop("remoteSystemByMsap", None)
+    return ports
 
 
-def _grpc_get_lldp_neighbors_probe(
+def _get_lldp_neighbors(
     datadict: dict[str, Any],
     device_id: str,
-    port_name: str = "",
-    remote_neighbor_key: str = "",
-    *,
-    _shared_client: Any = None,
+    port_name: str,
+    remote_neighbor_key: str,
+    client: Any,
 ) -> dict[str, Any]:
-    """Probe LLDP for one device/port using the first matching Connector path."""
-    explicit = _lldp_paths_for_port_name(device_id, port_name, remote_neighbor_key)
-    port_filter = (port_name or "").strip()
-    if port_filter:
-        candidate_paths = (
-            *explicit,
-            *_lldp_paths_sysdb_first_no_serial(
-                ports=(port_filter,), include_wildcard_portstatus=False
-            ),
-            *_lldp_telemetry_browser_leaf_paths(device_id, ports=(port_filter,)),
-            *_lldp_l2discovery_literal_single_port(device_id, port_filter),
-        )
-    else:
-        candidate_paths = (
-            *explicit,
-            *_lldp_paths_sysdb_first_no_serial(),
-            *_lldp_telemetry_browser_leaf_paths(device_id),
-            *_lldp_l2discovery_literal_local_paths(device_id),
-            [
-                device_id,
-                "Sysdb",
-                "l2discovery",
-                "lldp",
-                "status",
-                "local",
-                Wildcard(),
-                "portStatus",
-                Wildcard(),
-            ],
-            [
-                device_id,
-                "Sysdb",
-                "l2discovery",
-                "lldp",
-                "status",
-                "local",
-                Wildcard(),
-                "portStatus",
-                Wildcard(),
-                "remoteSystemByMsap",
-                Wildcard(),
-            ],
-            [
-                device_id,
-                "Sysdb",
-                "l2discovery",
-                "lldp",
-                "status",
-                "local",
-                Wildcard(),
-                "portStatus",
-                Wildcard(),
-                "remoteSystem",
-                Wildcard(),
-            ],
-            [
-                device_id,
-                "Sysdb",
-                "l2discovery",
-                "lldp",
-                "status",
-                Wildcard(),
-            ],
-            [device_id, "Sysdb", "l2discovery", "lldp", Wildcard()],
-            [device_id, "Sysdb", "lldp", "status", "neighborStatus", Wildcard()],
-            [device_id, "Sysdb", "lldp", "status", "neighborTable", Wildcard()],
-            [device_id, "Sysdb", "lldp", "status", Wildcard()],
-            [device_id, "Sysdb", "lldp", Wildcard()],
-            [device_id, "Sysdb", "lldp", "config", Wildcard()],
-            [device_id, "Smash", "lldp", Wildcard()],
+    try:
+        ports = _fetch_lldp_port_tree(client, device_id, port_name, remote_neighbor_key)
+    except Exception as e:
+        if not _is_expected_probe_not_found(e):
+            logging.warning("lldp connector: device=%s failed: %s", device_id, e)
+            return tool_envelope(
+                device_id=device_id,
+                data_source=LLDP_DATA_SOURCE,
+                coverage="none",
+                items=[],
+                warnings=[sanitize_warning(LLDP_QUERY_FAILED, log_exc=e)],
+            )
+        ports = {}
+    if ports:
+        items = _parse_l2discovery_lldp_tree({"portStatus": ports})
+        items.sort(key=lambda r: (r["local_interface"], r["neighbor_key"]))
+        with_neighbors = {row["local_interface"] for row in items}
+        return tool_envelope(
+            device_id=device_id,
+            data_source=LLDP_DATA_SOURCE,
+            coverage="full",
+            items=items,
+            obj={
+                "ports_read": len(ports),
+                "ports_with_neighbors": len(with_neighbors),
+            },
+            warnings=[] if items else ["no_lldp_neighbors"],
         )
     flat, path_used = _fetch_lldp_snapshot(
-        datadict,
-        device_id,
-        candidate_paths,
-        _shared_client=_shared_client,
+        datadict, device_id, _legacy_lldp_paths(), _shared_client=client
     )
-    return _envelope_from_lldp_snapshot(
-        device_id,
-        flat,
-        path_used,
-        default_local_interface=port_filter,
-    )
+    out = _envelope_from_lldp_snapshot(device_id, flat, path_used)
+    if port_name:
+        out["items"] = [
+            row for row in out["items"] if row.get("local_interface") == port_name
+        ]
+        if not out["items"]:
+            out["coverage"] = "none"
+    return out
 
 
 def grpc_get_lldp_neighbors(
@@ -1054,7 +635,6 @@ def grpc_get_lldp_neighbors(
     port_name: str = "",
     remote_neighbor_key: str = "",
     *,
-    device_model: str = "",
     _shared_client: Any = None,
 ) -> dict[str, Any]:
     device_id = (device_id or "").strip()
@@ -1085,17 +665,9 @@ def grpc_get_lldp_neighbors(
         )
     port_filter = (port_name or "").strip()
     remote_key = (remote_neighbor_key or "").strip()
-    if not port_filter and not remote_key:
-        return _grpc_get_lldp_neighbors_bulk(
-            datadict,
-            device_id,
-            device_model=device_model,
-            _shared_client=_shared_client,
+    if _shared_client is not None:
+        return _get_lldp_neighbors(
+            datadict, device_id, port_filter, remote_key, _shared_client
         )
-    return _grpc_get_lldp_neighbors_probe(
-        datadict,
-        device_id,
-        port_name=port_name,
-        remote_neighbor_key=remote_neighbor_key,
-        _shared_client=_shared_client,
-    )
+    with _make_lldp_client(datadict) as client:
+        return _get_lldp_neighbors(datadict, device_id, port_filter, remote_key, client)

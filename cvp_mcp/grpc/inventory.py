@@ -98,7 +98,7 @@ def grpc_one_inventory_serial(channel, device_id) -> SwitchInfo | None:
         key={"device_id": wrappers.StringValue(value=device_id)}
     )
     try:
-        device = stub.GetOne(req)
+        device = stub.GetOne(req, timeout=RPC_TIMEOUT)
     except grpc.RpcError as e:
         if e.code() == grpc.StatusCode.NOT_FOUND:
             return None
@@ -107,3 +107,28 @@ def grpc_one_inventory_serial(channel, device_id) -> SwitchInfo | None:
     converted_device = convert_response_to_switch(device)
     logging.debug(json.dumps(converted_device))
     return converted_device
+
+
+def grpc_devices_by_serial(channel, serials) -> dict[str, SwitchInfo | None]:
+    """Details of several devices in one request, ``None`` for unknown ones.
+
+    Raises on transport failures, like ``grpc_one_inventory_serial``.
+    """
+    devices: dict[str, SwitchInfo | None] = {s: None for s in serials if s}
+    if not devices:
+        return devices
+    stub = services.DeviceServiceStub(channel)
+    req = services.DeviceSomeRequest(
+        keys=[
+            models.DeviceKey(device_id=wrappers.StringValue(value=s)) for s in devices
+        ]
+    )
+    for resp in stub.GetSome(req, timeout=RPC_TIMEOUT):
+        if resp.error.value:
+            # May still carry the key; the device stays ``None``.
+            logging.debug("inventory GetSome: %s", resp.error.value)
+            continue
+        serial = resp.value.key.device_id.value
+        if serial in devices:
+            devices[serial] = convert_response_to_switch(resp)
+    return devices

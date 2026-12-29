@@ -75,7 +75,7 @@ def test_membership_read_failure_does_not_lose_vlan_rows(monkeypatch):
     vlan_rows = {"2": {"name": "2", "configuredName": "wired-lan"}}
     probed = []
 
-    def _keyed(_client, _device_id, path_elts):
+    def _keyed(_client, _device_id, path_elts, **_kwargs):
         tail = [p for p in path_elts if isinstance(p, str)]
         probed.append("/".join(tail))
         if "switchIntfConfig" in tail:
@@ -98,7 +98,7 @@ def test_reports_partial_when_all_vlan_paths_fail():
 
     from cvp_mcp.grpc import interfaces as _interfaces
 
-    def _keyed(_client, _device_id, path_elts):
+    def _keyed(_client, _device_id, path_elts, **_kwargs):
         tail = [p for p in path_elts if isinstance(p, str)]
         if "switchIntfConfig" in tail:
             return {}
@@ -121,7 +121,7 @@ def test_vlan_fallback_success_clears_path_failures():
     vlan_rows = {"2": {"name": "2", "configuredName": "wired-lan"}}
     calls = {"n": 0}
 
-    def _keyed(_client, _device_id, path_elts):
+    def _keyed(_client, _device_id, path_elts, **_kwargs):
         tail = [p for p in path_elts if isinstance(p, str)]
         if "switchIntfConfig" in tail:
             return {}

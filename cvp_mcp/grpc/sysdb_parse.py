@@ -25,6 +25,16 @@ def eos_name(obj: Any) -> str:
     return str(obj)
 
 
+COUNTER_KEYS = (
+    "inOctets",
+    "outOctets",
+    "inErrors",
+    "outErrors",
+    "inDiscards",
+    "outDiscards",
+)
+
+
 def merge_intfcfg_and_status(
     intf_cfg: dict[str, Any], intf_status: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -71,14 +81,7 @@ def merge_intfcfg_and_status(
 
 def _extract_counters(status: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    for key in (
-        "inOctets",
-        "outOctets",
-        "inErrors",
-        "outErrors",
-        "inDiscards",
-        "outDiscards",
-    ):
+    for key in COUNTER_KEYS:
         if key in status:
             out[key] = status[key]
     return out

@@ -269,14 +269,6 @@ def grpc_get_device_config(
     hostname = ""
     connector_device_id = device_id
 
-    inv_rest_facts, inv_rest_err = _inventory_lookup_device(datadict, device_id)
-    if inv_rest_facts:
-        device_facts.update(inv_rest_facts)
-        hostname = device_facts.get("hostname", "")
-        connector_device_id = device_facts.get("serial_number", connector_device_id)
-    if inv_rest_err and inv_rest_err not in ("not_found",):
-        warnings.append(f"inventory_rest_lookup:{inv_rest_err}")
-
     try:
         inv = grpc_one_inventory_serial(channel, device_id)
         _merge_switchinfo_into_facts(
@@ -318,6 +310,16 @@ def grpc_get_device_config(
                             break
             except Exception as e:
                 logging.debug("grpc inventory by hostname: %s", e)
+
+    if not (device_facts.get("serial_number") or "").strip():
+        # Downloads the whole inventory; only when the keyed reads found nothing.
+        inv_rest_facts, inv_rest_err = _inventory_lookup_device(datadict, device_id)
+        if inv_rest_facts:
+            device_facts.update(inv_rest_facts)
+            hostname = device_facts.get("hostname", "")
+            connector_device_id = device_facts.get("serial_number", connector_device_id)
+        if inv_rest_err and inv_rest_err not in ("not_found",):
+            warnings.append(f"inventory_rest_lookup:{inv_rest_err}")
 
     dev_type = device_facts.get("device_type")
     query_configstatus = device_type_supports_running_config(dev_type)

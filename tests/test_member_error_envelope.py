@@ -108,8 +108,8 @@ def test_probes_get_returns_object_not_json_string(monkeypatch):
     monkeypatch.setattr(probes, "grpc_one_probe_status", lambda *_args: [probe])
     monkeypatch.setattr(
         probes,
-        "grpc_one_inventory_serial",
-        lambda _channel, _serial: {"serial_number": "SN1"},
+        "grpc_devices_by_serial",
+        lambda _channel, serials: {s: {"serial_number": s} for s in serials},
     )
 
     result = probes.probes_get(endpoint="8.8.8.8")

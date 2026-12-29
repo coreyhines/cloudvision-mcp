@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from cloudvision.Connector.grpc_client import GRPCClient, create_query
 
@@ -22,7 +22,8 @@ def serialize_cloudvision_data(data):
 
     def convert_frozen_dicts(obj):
         if hasattr(obj, "__class__") and "FrozenDict" in str(type(obj)):
-            return dict(obj)
+            # Nested values are FrozenDicts too, so convert all the way down.
+            return {k: convert_frozen_dicts(v) for k, v in obj.items()}
         elif isinstance(obj, dict):
             return {k: convert_frozen_dicts(v) for k, v in obj.items()}
         elif isinstance(obj, (list, tuple)):
@@ -50,19 +51,6 @@ def get_device_path(client, device_id: str, pathElts: list):
     return get(client, device_id, pathElts, dtype="device")
 
 
-def getBugInfo(client, bugId, mem=None):
-    if mem is None:
-        mem = {}
-    if bugId in mem:
-        return mem[bugId]
-    pathElts = ["BugAlerts", "bugs", bugId]
-    dataset = "analytics"
-    bugInfo = get(client, dataset, pathElts)
-    mem[bugId] = bugInfo
-
-    return bugInfo
-
-
 def conn_get_info_bugs(datadict, bug_ids):
     """
     Returns an array of information about each bug id
@@ -74,16 +62,27 @@ def conn_get_info_bugs(datadict, bug_ids):
         cvp = f"{cvp}:443"
     cv_addr = cvp
     token = normalize_api_token(datadict.get("cvtoken"))
+    if not bug_ids:
+        return all_bugs
+    # One request for every bug; the notification path says which one it is.
+    base = ["BugAlerts", "bugs"]
+    queries = [create_query([([*base, b], [])], dataset) for b in bug_ids]
+    by_key = {str(b): b for b in bug_ids}
     with GRPCClient(grpcAddr=cv_addr, tokenValue=token) as client:
-        for bugId in bug_ids:
-            pathElts = ["BugAlerts", "bugs", bugId]
-            try:
-                bugInfo = get(client, dataset, pathElts)
-                all_bugs[bugId] = dict(bugInfo)
-            except Exception as e:
-                logging.error(f"Get Bug: {e}")
-    # logging.debug(type(all_bugs))
-    # logging.debug(f"All Bugs: {json.dumps(all_bugs)}")
+        try:
+            for batch in client.get(queries):
+                for notif in batch["notifications"]:
+                    path = notif.get("path_elements") or []
+                    if len(path) <= len(base):
+                        continue
+                    bug_id = by_key.get(path_key(path[len(base)]))
+                    if bug_id is not None:
+                        updates = serialize_cloudvision_data(notif["updates"])
+                        all_bugs.setdefault(bug_id, {}).update(updates)
+            for bug_id in bug_ids:
+                all_bugs.setdefault(bug_id, {})
+        except Exception as e:
+            logging.error(f"Get Bugs: {e}")
     return all_bugs
 
 
@@ -110,7 +109,7 @@ def get_device_path_either(client, device_id: str, pathElts: list):
     return get_device_path(client, device_id, list(pathElts))
 
 
-def _path_key(element) -> str:
+def path_key(element) -> str:
     """Render a path element as a dict key.
 
     Keyed nodes are not always plain strings: VLAN ids arrive as
@@ -131,6 +130,7 @@ def get_device_path_keyed(
     dtype: str = "device",
     *,
     key_index: int = -1,
+    keys: Sequence[str] = (),
 ):
     """Get a path, keyed by a path element from each notification.
 
@@ -144,16 +144,19 @@ def get_device_path_keyed(
     same literal (e.g. ``.../intfStatus/<Port-Channel>/member``) so siblings
     are keyed by the element before it instead of collapsing onto one entry.
     Notifications whose path is too short for ``key_index`` are skipped.
+
+    ``keys`` asks the server for only those attributes of each node. A node
+    that has none of them is not returned at all, so include one it always has.
     """
     result: dict = {}
-    query = [create_query([(pathElts, [])], device_id, dtype)]
+    query = [create_query([(pathElts, list(keys))], device_id, dtype)]
     for batch in client.get(query):
         for notif in batch["notifications"]:
             updates = serialize_cloudvision_data(notif["updates"])
             path = notif.get("path_elements") or []
             if path:
                 try:
-                    key = _path_key(path[key_index])
+                    key = path_key(path[key_index])
                 except IndexError:
                     continue
                 # One node can arrive as several notifications; merge them.

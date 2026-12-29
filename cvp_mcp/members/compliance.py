@@ -9,7 +9,7 @@ from cvp_mcp.errors import client_error
 from cvp_mcp.grouped_tool import MemberSpec
 from cvp_mcp.grpc.bugs import grpc_all_bug_exposure
 from cvp_mcp.grpc.connector import conn_get_info_bugs
-from cvp_mcp.grpc.inventory import grpc_one_inventory_serial
+from cvp_mcp.grpc.inventory import grpc_devices_by_serial
 from cvp_mcp.grpc.lifecycle import grpc_all_device_lifecycle
 from cvp_mcp.grpc.studios import (
     get_cvp_designed_config as grpc_get_designed_config,
@@ -31,9 +31,8 @@ def compliance_bugs() -> dict:
                 for bug_id in bug["bug_ids"]:
                     if bug_id not in bug_ids:
                         bug_ids.append(bug_id)
-                device = grpc_one_inventory_serial(channel, bug["serial_number"])
-                if device:
-                    devices.append(device)
+            found = grpc_devices_by_serial(channel, [b["serial_number"] for b in bugs])
+            devices = [device for device in found.values() if device]
         # Connector bug-detail lookup belongs inside the same guard: a failure
         # after a successful exposure stream used to escape as a raw exception.
         bug_info = conn_get_info_bugs(datadict, bug_ids)
@@ -58,10 +57,9 @@ def compliance_lifecycle() -> dict:
         conn_creds = createConnection(datadict)
         with grpc.secure_channel(datadict["cvp"], conn_creds) as channel:
             lifecycle = grpc_all_device_lifecycle(channel)
-            for item in lifecycle:
-                serial = item["serial_number"]
-                if serial not in devices:
-                    devices[serial] = grpc_one_inventory_serial(channel, serial)
+            devices = grpc_devices_by_serial(
+                channel, [item["serial_number"] for item in lifecycle]
+            )
     except Exception as exc:
         return client_error(
             "compliance_lifecycle_failed",

@@ -13,7 +13,11 @@ import yaml
 from cvp_mcp.env import cvp_credentials_missing_reasons
 from cvp_mcp.grpc.interfaces import grpc_list_oper_up_physical_ports_for_lldp
 from cvp_mcp.grpc.inventory import grpc_all_inventory
-from cvp_mcp.grpc.lldp import _make_lldp_client, grpc_get_lldp_neighbors
+from cvp_mcp.grpc.lldp import (
+    LLDP_QUERY_FAILED,
+    _make_lldp_client,
+    grpc_get_lldp_neighbors,
+)
 from cvp_mcp.grpc.utils import _is_lab_device, createConnection
 
 _VALID_OUTPUT = frozenset({"json", "mermaid", "table", "containerlab"})
@@ -23,7 +27,6 @@ NETWORK_MAP_DATA_SOURCE = "inventory+connector:lldp_topology_scan"
 # Placeholder images — edit before ``containerlab deploy`` if versions matter.
 _DEFAULT_CEOS_IMAGE = "ceos:4.32.0F"
 _DEFAULT_LINUX_IMAGE = "alpine:latest"
-_EXTRA_REMOTE_INDEX_SCAN_LIMIT = 8
 
 
 def infer_ethernet_port_count(model: str) -> int:
@@ -354,7 +357,6 @@ def scan_lldp_topology_edges(
             "devices_scanned": 0,
             "port_probes": 0,
             "edges_found": 0,
-            "extra_neighbor_index_probes": 0,
             "devices_port_source_oper_up": 0,
             "devices_port_source_ethernet_range": 0,
             "devices_skipped_no_oper_up_ports": 0,
@@ -379,7 +381,6 @@ def scan_lldp_topology_edges(
         "devices_scanned": 0,
         "port_probes": 0,
         "edges_found": 0,
-        "extra_neighbor_index_probes": 0,
         "devices_port_source_oper_up": 0,
         "devices_port_source_ethernet_range": 0,
         "devices_skipped_no_oper_up_ports": 0,
@@ -449,59 +450,28 @@ def scan_lldp_topology_edges(
                             cap,
                         )
 
+                # One read covers every port and every neighbor on it.
+                stats["port_probes"] += len(port_iter)
+                out = grpc_get_lldp_neighbors(
+                    datadict, serial, _shared_client=dev_client
+                )
+                if LLDP_QUERY_FAILED in (out.get("warnings") or []):
+                    stats["devices_scan_errors"] += 1
+                rows_by_port: dict[str, list[dict[str, Any]]] = {}
+                for row in out.get("items") or []:
+                    if isinstance(row, dict):
+                        rows_by_port.setdefault(
+                            row.get("local_interface") or "", []
+                        ).append(row)
                 for port_name in port_iter:
-                    stats["port_probes"] += 1
-                    seen_remote: set[str] = set()
-                    try:
-                        out = grpc_get_lldp_neighbors(
-                            datadict,
-                            serial,
-                            port_name=port_name,
-                            remote_neighbor_key="",
-                            _shared_client=dev_client,
-                        )
-                    except Exception as e:
-                        logging.warning(
-                            "topology scan LLDP failed %s %s: %s", serial, port_name, e
-                        )
-                        continue
                     _append_rows_from_lldp_response(
                         dev,
                         port_name,
-                        out,
+                        {"items": rows_by_port.get(port_name)},
                         edges=edges,
-                        seen_remote=seen_remote,
+                        seen_remote=set(),
                         stats=stats,
                     )
-                    # Additional ``remoteSystem/<n>`` indices for ports with LLDP data.
-                    if isinstance(out, dict) and out.get("items"):
-                        for idx in range(2, _EXTRA_REMOTE_INDEX_SCAN_LIMIT + 1):
-                            stats["extra_neighbor_index_probes"] += 1
-                            try:
-                                out_n = grpc_get_lldp_neighbors(
-                                    datadict,
-                                    serial,
-                                    port_name=port_name,
-                                    remote_neighbor_key=str(idx),
-                                    _shared_client=dev_client,
-                                )
-                            except Exception as e:
-                                logging.debug(
-                                    "topology scan LLDP idx %s %s %s: %s",
-                                    serial,
-                                    port_name,
-                                    idx,
-                                    e,
-                                )
-                                continue
-                            _append_rows_from_lldp_response(
-                                dev,
-                                port_name,
-                                out_n,
-                                edges=edges,
-                                seen_remote=seen_remote,
-                                stats=stats,
-                            )
         except Exception as dev_err:
             logging.warning(
                 "topology scan: device %s (%s) failed: %s",
@@ -959,7 +929,6 @@ def grpc_map_network_topology(
                 "devices_scanned": 0,
                 "port_probes": 0,
                 "edges_found": 0,
-                "extra_neighbor_index_probes": 0,
                 "devices_port_source_oper_up": 0,
                 "devices_port_source_ethernet_range": 0,
                 "devices_skipped_no_oper_up_ports": 0,

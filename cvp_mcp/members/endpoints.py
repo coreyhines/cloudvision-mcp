@@ -20,7 +20,7 @@ from cvp_mcp.grpc.endpoint import (
 )
 from cvp_mcp.grpc.endpoint_seed import seed_endpoint_search_keys
 from cvp_mcp.grpc.hostname_resolve import resolve_endpoint_query
-from cvp_mcp.grpc.inventory import grpc_one_inventory_serial
+from cvp_mcp.grpc.inventory import grpc_devices_by_serial
 from cvp_mcp.grpc.utils import createConnection
 
 
@@ -45,6 +45,16 @@ def _endpoint_search_queries(search_term: str) -> list[str]:
     return [normalized]
 
 
+def _endpoint_devices(channel, endpoints: list) -> dict:
+    """The switches the endpoints were seen on, keyed by serial."""
+    serials = [
+        _device_serial(location)
+        for endpoint in endpoints
+        for location in endpoint["location_list"]
+    ]
+    return grpc_devices_by_serial(channel, [s for s in serials if s])
+
+
 def endpoint_get(search_term: str) -> dict:
     """Return endpoint locations matching a MAC, IP, or hostname."""
     datadict = env_datadict_from_os()
@@ -64,13 +74,7 @@ def endpoint_get(search_term: str) -> dict:
                 all_endpoints = grpc_one_endpoint_location(channel, query)
                 if all_endpoints:
                     break
-            for endpoint in all_endpoints:
-                for device in endpoint["location_list"]:
-                    serial_number = _device_serial(device)
-                    if serial_number and serial_number not in all_devices:
-                        all_devices[serial_number] = grpc_one_inventory_serial(
-                            channel, serial_number
-                        )
+            all_devices = _endpoint_devices(channel, all_endpoints)
     except Exception as exc:
         return client_error(
             "endpoint_get_failed",
@@ -112,13 +116,7 @@ def endpoint_list(
             lookup = grpc_endpoints_for_search_keys(channel, search_keys)
             warnings.extend(lookup["warnings"])
             all_endpoints = lookup["endpoints"]
-            for endpoint in all_endpoints:
-                for device in endpoint["location_list"]:
-                    serial_number = _device_serial(device)
-                    if serial_number and serial_number not in all_devices:
-                        all_devices[serial_number] = grpc_one_inventory_serial(
-                            channel, serial_number
-                        )
+            all_devices = _endpoint_devices(channel, all_endpoints)
             seed_stats = {
                 **seed["seed_stats"],
                 "getsome_hits": lookup["hits"],
@@ -211,13 +209,7 @@ def endpoint_filter(
                     vlan_id=vlan_id,
                 )
             ]
-            for endpoint in all_endpoints:
-                for device in endpoint["location_list"]:
-                    serial_number = _device_serial(device)
-                    if serial_number and serial_number not in all_devices:
-                        all_devices[serial_number] = grpc_one_inventory_serial(
-                            channel, serial_number
-                        )
+            all_devices = _endpoint_devices(channel, all_endpoints)
             seed_stats = {
                 **seed["seed_stats"],
                 "getsome_hits": lookup["hits"],

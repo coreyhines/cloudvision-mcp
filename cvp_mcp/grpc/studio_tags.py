@@ -259,10 +259,16 @@ def _fetch_assigned_tags(
     if any(marker in w for w in warnings for marker in _INCOMPLETE_WARNINGS):
         return [], "read_failed", warnings
 
-    rows = [row for row in (_tag_row(v) for v in values or []) if row]
+    wanted = {_MAINLINE_WORKSPACE_ID, workspace_id or _MAINLINE_WORKSPACE_ID}
+    rows = [
+        row
+        for row in (_tag_row(v) for v in values or [])
+        if row and row["workspace_id"] in wanted
+    ]
     if not rows:
-        # A 200 that yielded no AssignedTags row at all is not evidence that
-        # this studio is unassigned; other studios should have been present.
+        # A 200 without a single row we asked for is not evidence that this
+        # studio is unassigned; other studios should have been present. A
+        # tenant with no tags on mainline at all is refused here too.
         return [], "read_failed", warnings
     return rows, None, warnings
 

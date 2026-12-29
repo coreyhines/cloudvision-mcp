@@ -284,7 +284,8 @@ def test_read_never_copies_another_workspaces_query():
         _tag_row(
             workspace_id="8f1d0c1e-0000-4a00-9c00-000000000001",
             query="device:someone-else",
-        )
+        ),
+        _tag_row(workspace_id="", studio_id="studio-other"),
     ]
     with _mocked(tags=rows):
         draft = studio_tags.get_cvp_studio_assigned_tags(DATADICT, STUDIO_ID, WORKSPACE)
@@ -299,7 +300,11 @@ def test_read_never_copies_another_workspaces_query():
 
 def test_read_mainline_ignores_a_draft_row():
     """workspace_id=None resolves mainline only; it must not read the draft."""
-    with _mocked(tags=[_tag_row(query="device:draft-only")]):
+    rows = [
+        _tag_row(query="device:draft-only"),
+        _tag_row(workspace_id="", studio_id="studio-other"),
+    ]
+    with _mocked(tags=rows):
         env = studio_tags.get_cvp_studio_assigned_tags(DATADICT, STUDIO_ID)
     assert env["items"] == [{"studio_id": STUDIO_ID, "workspace_id": "", "query": ""}]
 

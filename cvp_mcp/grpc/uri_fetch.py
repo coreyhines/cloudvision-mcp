@@ -262,8 +262,8 @@ def _resource_dedupe_key(value: dict[str, Any]) -> str | None:
 def workspace_filter(workspace_id: str | None = None) -> list[dict[str, Any]]:
     """``partialEqFilter`` for mainline plus, if given, one workspace.
 
-    Mainline is workspace ``""``. It is always included because it is never
-    empty: an empty answer then still means a failed read, not "no rows".
+    Mainline is workspace ``""``. It is always included because it normally has
+    rows, so callers can keep treating an empty answer as a failed read.
     """
     ids = dict.fromkeys(["", workspace_id or ""])
     return [{"key": {"workspaceId": wid}} for wid in ids]

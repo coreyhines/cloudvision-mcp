@@ -98,3 +98,12 @@ def test_list_and_search_drop_rows_from_other_workspaces() -> None:
             rows,
         )
         assert sorted({i["workspace_id"] for i in found["items"]}) == expected
+
+
+def test_tags_from_other_workspaces_are_not_proof_of_unassigned() -> None:
+    out, _ = _run(
+        lambda: get_cvp_studio_assigned_tags(_DATADICT, "s1", "ws-1"),
+        [_row("s1", "ws-2")],
+    )
+    assert out["coverage"] == "none"
+    assert "assigned_tags_read_failed" in out["warnings"]

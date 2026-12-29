@@ -16,6 +16,7 @@ from cvp_mcp.grpc.connector import (
 )
 from cvp_mcp.grpc.envelope import tool_envelope
 from cvp_mcp.grpc.sysdb_parse import (
+    COUNTER_KEYS,
     eos_name,
     merge_intfcfg_and_status,
     parse_switchport_vlan_rows,
@@ -55,74 +56,42 @@ def _cvp_addr(datadict: dict[str, Any]) -> str:
     return cvp
 
 
+# Only what ``merge_intfcfg_and_status`` reads. The full status nodes are over
+# half a megabyte per switch. ``name`` is on every node, so none is left out.
+_INTF_CONFIG_KEYS = (
+    "name",
+    "adminEnabledStateLocal",
+    "adminState",
+    "description",
+    "mtu",
+)
+_INTF_STATUS_KEYS = ("name", "operStatus", "speedEnum", "speed", *COUNTER_KEYS)
+_SWITCHPORT_KEYS = ("name", "switchportMode", "accessVlan", "trunkAllowedVlans")
+
+
 def _connector_device_config(
     datadict: dict[str, Any], device_id: str
 ) -> dict[str, Any]:
     token = normalize_api_token(datadict.get("cvtoken"))
-    path_base = [
-        device_id,
-        "Sysdb",
-        "interface",
-        "config",
-        "eth",
-        "phy",
-        "slice",
-        Wildcard(),
-        "intfConfig",
-        Wildcard(),
-    ]
-    path_status = [
-        device_id,
-        "Sysdb",
-        "interface",
-        "status",
-        "eth",
-        "phy",
-        "slice",
-        Wildcard(),
-        "intfStatus",
-        Wildcard(),
-    ]
     with GRPCClient(grpcAddr=_cvp_addr(datadict), tokenValue=token) as client:
-        # Keyed by notification path: a plain merge collapses all interfaces
-        # onto one, yielding attribute names where interface names belong.
-        cfg_map = get_device_path_keyed(client, device_id, path_base[1:])
-        st_map = get_device_path_keyed(client, device_id, path_status[1:])
-    return {"intfConfig": cfg_map, "intfStatus": st_map}
+        return _connector_device_config_with_client(client, datadict, device_id)
 
 
 def _connector_device_config_with_client(
     client: Any, datadict: dict[str, Any], device_id: str
 ) -> dict[str, Any]:
     """Like _connector_device_config but uses an existing GRPCClient."""
-    path_base = [
-        device_id,
-        "Sysdb",
-        "interface",
-        "config",
-        "eth",
-        "phy",
-        "slice",
-        Wildcard(),
-        "intfConfig",
-        Wildcard(),
-    ]
-    path_status = [
-        device_id,
-        "Sysdb",
-        "interface",
-        "status",
-        "eth",
-        "phy",
-        "slice",
-        Wildcard(),
-        "intfStatus",
-        Wildcard(),
-    ]
+    slices = ["eth", "phy", "slice", Wildcard()]
+    path_config = ["Sysdb", "interface", "config", *slices, "intfConfig", Wildcard()]
+    path_status = ["Sysdb", "interface", "status", *slices, "intfStatus", Wildcard()]
     # Keyed by notification path: a plain merge collapses all interfaces onto
     # one, yielding attribute names where interface names belong.
-    cfg_map = get_device_path_keyed(client, device_id, path_base[1:])
-    st_map = get_device_path_keyed(client, device_id, path_status[1:])
+    cfg_map = get_device_path_keyed(
+        client, device_id, path_config, keys=_INTF_CONFIG_KEYS
+    )
+    st_map = get_device_path_keyed(
+        client, device_id, path_status, keys=_INTF_STATUS_KEYS
+    )
     return {"intfConfig": cfg_map, "intfStatus": st_map}
 
 
@@ -190,7 +159,9 @@ def grpc_get_vlans(datadict: dict[str, Any], device_id: str) -> dict[str, Any]:
                 Wildcard(),
             ]
             try:
-                sw_raw = get_device_path_keyed(client, device_id, sw_path[1:])
+                sw_raw = get_device_path_keyed(
+                    client, device_id, sw_path[1:], keys=_SWITCHPORT_KEYS
+                )
                 if not isinstance(sw_raw, dict):
                     sw_raw = {}
                 member_rows = parse_switchport_vlan_rows(sw_raw)

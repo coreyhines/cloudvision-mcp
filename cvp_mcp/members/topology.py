@@ -69,7 +69,6 @@ def topology_lldp(
                 serial,
                 port_name=port_name,
                 remote_neighbor_key=remote_neighbor_key,
-                device_model=str((device_info or {}).get("model") or ""),
             )
             return attach_device_resolution(result, device_id, serial, warnings)
     except Exception as exc:

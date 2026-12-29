@@ -134,7 +134,6 @@ def test_containerlab_yaml_roundtrip():
             "devices_scanned": 0,
             "port_probes": 0,
             "edges_found": 0,
-            "extra_neighbor_index_probes": 0,
             "devices_port_source_oper_up": 0,
             "devices_port_source_ethernet_range": 0,
             "devices_skipped_no_oper_up_ports": 0,
@@ -242,7 +241,8 @@ def test_scan_lldp_uses_oper_up_port_list(
     assert stats["devices_port_source_ethernet_range"] == 0
     assert "unidirectional_links" in stats
     assert "mismatched_links" in stats
-    assert mock_lldp.call_count == 2
+    # One read per switch, however many ports it has.
+    assert mock_lldp.call_count == 1
 
 
 @patch("cvp_mcp.grpc.network_map._collect_inventory")
@@ -1041,7 +1041,6 @@ def test_format_mermaid_unidirectional_edge():
             "devices_scanned": 0,
             "port_probes": 0,
             "edges_found": 0,
-            "extra_neighbor_index_probes": 0,
             "devices_port_source_oper_up": 0,
             "devices_port_source_ethernet_range": 0,
             "devices_skipped_no_oper_up_ports": 0,

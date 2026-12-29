@@ -23,7 +23,7 @@ _ATTRIBUTE_NAMES = {
 }
 
 
-def _fake_keyed(_client, _device_id, path_elts):
+def _fake_keyed(_client, _device_id, path_elts, **_kwargs):
     tail = [p for p in path_elts if isinstance(p, str)]
     if "status" in tail:
         return {

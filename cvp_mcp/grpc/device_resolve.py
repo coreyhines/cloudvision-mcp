@@ -249,30 +249,30 @@ def _resolve_on_channel(
             serial = str(by_host["serial_number"]).strip()
             return serial, by_host, "hostname", warnings, []
 
-    rest_facts, rest_err = _inventory_lookup_device(datadict, query)
-    if rest_facts and (rest_facts.get("serial_number") or "").strip():
-        serial = str(rest_facts["serial_number"]).strip()
-        switch = _switch_from_rest_facts(rest_facts)
-        if switch is None:
-            try:
-                switch = grpc_one_inventory_serial(channel, serial)
-            except grpc.RpcError:
-                switch = None
-        return (
-            serial,
-            switch if isinstance(switch, dict) else None,
-            "rest_inventory",
-            warnings,
-            [],
-        )
-    if rest_err and rest_err not in ("not_found", "missing_token", "missing_cvp"):
-        warnings.append(f"inventory_rest_lookup:{rest_err}")
-
     try:
         active, inactive = grpc_all_inventory(channel, exclude_access_points=False)
     except Exception as err:
         logging.debug("inventory scan for %r: %s", query, err)
         warnings.append("inventory_scan_failed")
+        # REST serves the same list, so it only helps when the scan failed.
+        rest_facts, rest_err = _inventory_lookup_device(datadict, query)
+        if rest_facts and (rest_facts.get("serial_number") or "").strip():
+            serial = str(rest_facts["serial_number"]).strip()
+            switch = _switch_from_rest_facts(rest_facts)
+            if switch is None:
+                try:
+                    switch = grpc_one_inventory_serial(channel, serial)
+                except grpc.RpcError:
+                    switch = None
+            return (
+                serial,
+                switch if isinstance(switch, dict) else None,
+                "rest_inventory",
+                warnings,
+                [],
+            )
+        if rest_err and rest_err not in ("not_found", "missing_token", "missing_cvp"):
+            warnings.append(f"inventory_rest_lookup:{rest_err}")
         return None, None, None, warnings, []
 
     inventory = active + inactive

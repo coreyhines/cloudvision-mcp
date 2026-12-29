@@ -144,13 +144,11 @@ def seed_endpoint_search_keys(
         serial = (dev.get("serial_number") or "").strip()
         if not serial:
             continue
-        model = str(dev.get("model") or "")
         switches_scanned += 1
         try:
             out = grpc_get_lldp_neighbors(
                 datadict,
                 serial,
-                device_model=model,
             )
         except Exception as exc:
             logging.warning("endpoint seed LLDP failed %s: %s", serial, exc)

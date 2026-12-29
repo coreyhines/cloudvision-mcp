@@ -206,8 +206,10 @@ def test_get_cvp_all_endpoint_locations_pipeline(monkeypatch):
                 },
             ):
                 with patch(
-                    "cvp_mcp.members.endpoints.grpc_one_inventory_serial",
-                    return_value={"serial_number": "SN1", "hostname": "720xp-24"},
+                    "cvp_mcp.members.endpoints.grpc_devices_by_serial",
+                    side_effect=lambda _channel, serials: {
+                        s: {"serial_number": s, "hostname": "720xp-24"} for s in serials
+                    },
                 ):
                     out = endpoint_members.endpoint_list()
 
@@ -270,8 +272,10 @@ def test_endpoint_list_survives_location_without_device_id(monkeypatch):
                 },
             ):
                 with patch(
-                    "cvp_mcp.members.endpoints.grpc_one_inventory_serial",
-                    return_value={"serial_number": "SN1", "hostname": "720xp-24"},
+                    "cvp_mcp.members.endpoints.grpc_devices_by_serial",
+                    side_effect=lambda _channel, serials: {
+                        s: {"serial_number": s, "hostname": "720xp-24"} for s in serials
+                    },
                 ):
                     out = endpoint_members.endpoint_list()
 
@@ -315,8 +319,10 @@ def test_endpoint_get_survives_location_without_device_id(monkeypatch):
             ],
         ):
             with patch(
-                "cvp_mcp.members.endpoints.grpc_one_inventory_serial",
-                return_value={"serial_number": "SN1", "hostname": "720xp-24"},
+                "cvp_mcp.members.endpoints.grpc_devices_by_serial",
+                side_effect=lambda _channel, serials: {
+                    s: {"serial_number": s, "hostname": "720xp-24"} for s in serials
+                },
             ):
                 out = endpoint_members.endpoint_get("10.0.2.2")
 
@@ -419,7 +425,7 @@ def test_get_cvp_endpoint_locations_filtered_smoke(monkeypatch):
                     },
                 ):
                     with patch(
-                        "cvp_mcp.members.endpoints.grpc_one_inventory_serial",
+                        "cvp_mcp.members.endpoints.grpc_devices_by_serial",
                         return_value={"serial_number": "SN1"},
                     ):
                         out = endpoint_members.endpoint_filter(

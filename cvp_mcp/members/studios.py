@@ -12,6 +12,9 @@ from cvp_mcp.grpc.studio_tags import (
     get_cvp_studio_assigned_tags as grpc_get_studio_assigned_tags,
 )
 from cvp_mcp.grpc.studios import (
+    WORKSPACE_STATES,
+)
+from cvp_mcp.grpc.studios import (
     get_cvp_studio as grpc_get_studio,
 )
 from cvp_mcp.grpc.studios import (
@@ -98,9 +101,11 @@ def studios_search_templates(
     )
 
 
-def studios_list_workspaces() -> dict:
-    """Return workspace summaries."""
-    return _studio_call("workspaces_failed", "get_cvp_workspaces", grpc_get_workspaces)
+def studios_list_workspaces(state: str = "pending") -> dict:
+    """Return workspace summaries, open workspaces only by default."""
+    return _studio_call(
+        "workspaces_failed", "get_cvp_workspaces", grpc_get_workspaces, state
+    )
 
 
 def studios_get_workspace(workspace_id: str) -> dict:
@@ -197,9 +202,16 @@ def members() -> dict[str, MemberSpec]:
         ),
         "list_workspaces": MemberSpec(
             action="list_workspaces",
-            description="List workspaces.",
+            description="List workspaces in one state (open ones by default).",
             required=[],
-            properties={},
+            properties={
+                "state": {
+                    "type": "string",
+                    "enum": [*WORKSPACE_STATES, "all"],
+                    "default": "pending",
+                    "description": "Workspace state; all is large and slow.",
+                },
+            },
             call=studios_list_workspaces,
         ),
         "get_workspace": MemberSpec(

@@ -48,9 +48,11 @@ def _studio_call(
         return client_error(failure_code, log_exc=exc, context=context)
 
 
-def studios_list() -> dict:
+def studios_list(workspace_id: str | None = None) -> dict:
     """Return studio summaries."""
-    return _studio_call("studios_failed", "get_cvp_studios", grpc_get_studios)
+    return _studio_call(
+        "studios_failed", "get_cvp_studios", grpc_get_studios, workspace_id
+    )
 
 
 def studios_get(
@@ -79,7 +81,10 @@ def studios_inputs(studio_id: str, workspace_id: str | None = None) -> dict:
 
 
 def studios_search_templates(
-    pattern: str, include_input_schema: bool = True, max_hits: int = 100
+    pattern: str,
+    include_input_schema: bool = True,
+    max_hits: int = 100,
+    workspace_id: str | None = None,
 ) -> dict:
     """Search studio templates and schemas."""
     return _studio_call(
@@ -89,6 +94,7 @@ def studios_search_templates(
         pattern,
         include_input_schema=include_input_schema,
         max_hits=max_hits,
+        workspace_id=workspace_id,
     )
 
 
@@ -130,12 +136,18 @@ def members() -> dict[str, MemberSpec]:
     """Return studio member specifications keyed by action."""
     studio_id = {"studio_id": {"type": "string", "description": "Studio id."}}
     workspace_id = {"workspace_id": {"type": "string", "description": "Workspace id."}}
+    also_workspace = {
+        "workspace_id": {
+            "type": "string",
+            "description": "Also include this workspace's own copies.",
+        }
+    }
     return {
         "list": MemberSpec(
             action="list",
-            description="List studio summaries.",
+            description="List mainline studio summaries.",
             required=[],
-            properties={},
+            properties=also_workspace,
             call=studios_list,
         ),
         "get": MemberSpec(
@@ -162,7 +174,7 @@ def members() -> dict[str, MemberSpec]:
         ),
         "search_templates": MemberSpec(
             action="search_templates",
-            description="Search studio templates and input schemas.",
+            description="Search mainline studio templates and input schemas.",
             required=["pattern"],
             properties={
                 "pattern": {
@@ -179,6 +191,7 @@ def members() -> dict[str, MemberSpec]:
                     "default": 100,
                     "description": "Maximum matching paths.",
                 },
+                **also_workspace,
             },
             call=studios_search_templates,
         ),

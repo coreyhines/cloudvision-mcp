@@ -39,7 +39,10 @@ from cvp_mcp.grpc.config import _cvp_https_base
 from cvp_mcp.grpc.envelope import tool_envelope
 from cvp_mcp.grpc.resource_write import post_resource_config
 from cvp_mcp.grpc.studios import get_cvp_workspace
-from cvp_mcp.grpc.uri_fetch import get_ndjson_all_values_with_bearer
+from cvp_mcp.grpc.uri_fetch import (
+    get_ndjson_all_values_with_bearer,
+    workspace_filter,
+)
 from cvp_mcp.write_access import (
     check_preview_token,
     preview_token,
@@ -223,9 +226,9 @@ def _tag_row(value: Any) -> dict[str, Any] | None:
 
 
 def _fetch_assigned_tags(
-    datadict: dict[str, Any],
+    datadict: dict[str, Any], workspace_id: str | None = None
 ) -> tuple[list[dict[str, Any]], str | None, list[str]]:
-    """GET ``AssignedTags/all`` once and return every parsed row.
+    """Read ``AssignedTags/all`` once: mainline rows plus one workspace's own.
 
     Returns ``(rows, status, warnings)``. ``status`` is ``None`` only when the
     stream is **complete**: helper ``err is None``, no ``truncated_to_`` or
@@ -245,6 +248,7 @@ def _fetch_assigned_tags(
         cafile=datadict.get("cert"),
         cvp_endpoint=str(datadict.get("cvp") or ""),
         max_bytes=_NDJSON_MAX_BYTES,
+        partial_eq_filter=workspace_filter(workspace_id),
     )
     warnings = [w for w in (warnings or []) if isinstance(w, str)]
     if err:
@@ -277,7 +281,7 @@ def _resolve_assigned_query(
     ``status`` is ``None`` when ``item`` holds the resolved query (possibly
     ``""``), else ``"unavailable"`` / ``"read_failed"`` / ``"ambiguous"``.
     """
-    rows, status, warnings = _fetch_assigned_tags(datadict)
+    rows, status, warnings = _fetch_assigned_tags(datadict, workspace_id)
     reported_wid = _MAINLINE_WORKSPACE_ID if workspace_id is None else workspace_id
     if status:
         return None, status, warnings, 0

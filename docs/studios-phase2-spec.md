@@ -97,7 +97,7 @@ That job does **not** need: tag replace, studio create/delete, or submit.
 
 | | |
 | --- | --- |
-| **Endpoint** | `GET /api/resources/studio/v1/AssignedTags/all` then client-filter |
+| **Endpoint** | `POST /api/resources/studio/v1/AssignedTags/all` with `partialEqFilter` on mainline and the draft workspace, then client-filter on studio |
 | **Parameters** | `studio_id: str`, `workspace_id: str \| None = None` (mainline `""`) |
 | **Returns** | `tool_envelope` `items[]`: `{studio_id, workspace_id, query}` |
 | **Why** | 2.1 assign **replaces** the query. Ship this read even if writes stay off. |

@@ -101,9 +101,12 @@ def fetch_uri_with_bearer(
     cvp_endpoint: str | None = None,
     max_bytes: int = 2_000_000,
     timeout_sec: float = 60.0,
+    json_body: dict[str, Any] | None = None,
 ) -> tuple[str | None, str | None]:
     """
-    GET ``uri`` with ``Authorization: Bearer``. Returns (text, error_message).
+    Read ``uri`` with ``Authorization: Bearer``. Returns (text, error_message).
+
+    GET, or POST when ``json_body`` is given (a filtered Resource API ``/all``).
     """
     if not uri or not uri.strip():
         return None, "empty_uri"
@@ -114,16 +117,22 @@ def fetch_uri_with_bearer(
     if blocked:
         return None, blocked
 
+    headers = {"Authorization": f"Bearer {bearer_token}"}
+    data = None
+    if json_body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(json_body).encode("utf-8")
     req = urllib.request.Request(
         uri.strip(),
-        headers={"Authorization": f"Bearer {bearer_token}"},
-        method="GET",
+        data=data,
+        headers=headers,
+        method="GET" if data is None else "POST",
     )
     ctx = ssl.create_default_context(cafile=cafile if cafile else None)
     opener = _build_opener(cvp_endpoint, ctx)
     try:
         with opener.open(req, timeout=timeout_sec) as resp:
-            data = resp.read(max_bytes + 1)
+            raw = resp.read(max_bytes + 1)
     except urllib.error.HTTPError as e:
         logging.error("URI fetch HTTP error: %s %s", e.code, uri)
         return None, f"http_error:{e.code}"
@@ -137,12 +146,12 @@ def fetch_uri_with_bearer(
         logging.error("URI fetch error: %s %s", uri, e)
         return None, "uri_fetch_failed"
 
-    if len(data) > max_bytes:
+    if len(raw) > max_bytes:
         return (
-            data[:max_bytes].decode("utf-8", errors="replace"),
+            raw[:max_bytes].decode("utf-8", errors="replace"),
             f"truncated_to_{max_bytes}_bytes",
         )
-    return data.decode("utf-8", errors="replace"), None
+    return raw.decode("utf-8", errors="replace"), None
 
 
 def get_json_with_bearer(
@@ -250,6 +259,16 @@ def _resource_dedupe_key(value: dict[str, Any]) -> str | None:
     return None
 
 
+def workspace_filter(workspace_id: str | None = None) -> list[dict[str, Any]]:
+    """``partialEqFilter`` for mainline plus, if given, one workspace.
+
+    Mainline is workspace ``""``. It is always included because it is never
+    empty: an empty answer then still means a failed read, not "no rows".
+    """
+    ids = dict.fromkeys(["", workspace_id or ""])
+    return [{"key": {"workspaceId": wid}} for wid in ids]
+
+
 def get_ndjson_all_values_with_bearer(
     uri: str,
     bearer_token: str,
@@ -258,9 +277,14 @@ def get_ndjson_all_values_with_bearer(
     cvp_endpoint: str | None = None,
     max_bytes: int = 96_000_000,
     timeout_sec: float = 180.0,
+    partial_eq_filter: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]] | None, str | None, list[str]]:
     """
-    GET a Resource API ``/all`` NDJSON stream and return every ``result.value``.
+    Read a Resource API ``/all`` NDJSON stream and return every ``result.value``.
+
+    ``partial_eq_filter`` is applied by the server: a row is returned if it
+    matches any entry. It is sent as a POST body because the server ignores it
+    in a GET query string and returns everything (live check, 2026-12-29).
 
     Parses **all** lines (not first-object-only). Skips blank lines and invalid
     JSON lines. Dedupes by ``value.key`` (or common id fields): last occurrence
@@ -276,6 +300,9 @@ def get_ndjson_all_values_with_bearer(
         cvp_endpoint=cvp_endpoint,
         max_bytes=max_bytes,
         timeout_sec=timeout_sec,
+        json_body=(
+            {"partialEqFilter": partial_eq_filter} if partial_eq_filter else None
+        ),
     )
     if err and not (text and err.startswith("truncated_to_")):
         return None, err, warnings

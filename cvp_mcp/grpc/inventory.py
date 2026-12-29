@@ -124,9 +124,11 @@ def grpc_devices_by_serial(channel, serials) -> dict[str, SwitchInfo | None]:
         ]
     )
     for resp in stub.GetSome(req, timeout=RPC_TIMEOUT):
+        if resp.error.value:
+            # May still carry the key; the device stays ``None``.
+            logging.debug("inventory GetSome: %s", resp.error.value)
+            continue
         serial = resp.value.key.device_id.value
         if serial in devices:
             devices[serial] = convert_response_to_switch(resp)
-        elif resp.error.value:
-            logging.debug("inventory GetSome: %s", resp.error.value)
     return devices

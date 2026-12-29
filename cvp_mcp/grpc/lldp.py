@@ -517,13 +517,17 @@ def _parse_lldp_remote_leaf(flat: dict[str, Any]) -> list[dict[str, Any]]:
     return _parse_l2discovery_remote_leaf(flat)
 
 
-def _legacy_lldp_paths(device_id: str) -> tuple[list[Any], ...]:
-    """Trees used before ``l2discovery``; tried only when that tree is absent."""
+def _legacy_lldp_paths() -> tuple[list[Any], ...]:
+    """Trees used before ``l2discovery``; tried only when that tree is absent.
+
+    No leading serial: the query names the device, and a repeated serial makes
+    the server return nothing.
+    """
     return (
-        [device_id, "Sysdb", "lldp", "status", "neighborStatus", Wildcard()],
-        [device_id, "Sysdb", "lldp", "status", "neighborTable", Wildcard()],
-        [device_id, "Sysdb", "lldp", "status", Wildcard()],
-        [device_id, "Smash", "lldp", Wildcard()],
+        ["Sysdb", "lldp", "status", "neighborStatus", Wildcard()],
+        ["Sysdb", "lldp", "status", "neighborTable", Wildcard()],
+        ["Sysdb", "lldp", "status", Wildcard()],
+        ["Smash", "lldp", Wildcard()],
     )
 
 
@@ -554,7 +558,7 @@ def _fetch_lldp_port_tree(
         for path, keys in (
             (port, ["name"]),
             ([*port, "remoteSystem", remote], []),
-            ([*port, "remoteSystemByMsap", Wildcard()], []),
+            ([*port, "remoteSystemByMsap", remote], []),
         )
     ]
     ports: dict[str, dict[str, Any]] = {}
@@ -570,7 +574,7 @@ def _fetch_lldp_port_tree(
                 node.setdefault(bucket, {}).setdefault(index, {}).update(updates)
     for node in ports.values():
         # Both buckets describe the same neighbors; keep one.
-        if node.get("remoteSystem") or remote_neighbor_key:
+        if node.get("remoteSystem"):
             node.pop("remoteSystemByMsap", None)
     return ports
 
@@ -611,7 +615,7 @@ def _get_lldp_neighbors(
             warnings=[] if items else ["no_lldp_neighbors"],
         )
     flat, path_used = _fetch_lldp_snapshot(
-        datadict, device_id, _legacy_lldp_paths(device_id), _shared_client=client
+        datadict, device_id, _legacy_lldp_paths(), _shared_client=client
     )
     out = _envelope_from_lldp_snapshot(device_id, flat, path_used)
     if port_name:

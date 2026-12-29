@@ -95,10 +95,21 @@ def test_lldp_same_neighbor_in_both_buckets_is_one_row():
     assert len(_lldp(client)["items"]) == 1
 
 
+def test_lldp_neighbor_key_keeps_a_neighbor_only_in_the_msap_bucket():
+    client = _client(
+        [_notif([*_PORTS, "Ethernet1", "remoteSystemByMsap", "x"], _neighbor("a"))]
+    )
+    out = _lldp(client, port_name="Ethernet1", remote_neighbor_key="x")
+    assert [row["system_name"] for row in out["items"]] == ["a"]
+
+
 def test_lldp_absent_tree_tries_only_the_few_legacy_paths():
     client = _client([])
     out = _lldp(client)
-    assert client.get.call_count == 1 + len(lldp._legacy_lldp_paths("SN1"))
+    legacy = lldp._legacy_lldp_paths()
+    assert client.get.call_count == 1 + len(legacy)
+    # A repeated serial makes the server return nothing.
+    assert {path[0] for path in legacy} == {"Sysdb", "Smash"}
     assert out["coverage"] == "none"
     assert out["warnings"] == ["no_lldp_data_at_known_paths"]
 
@@ -128,13 +139,17 @@ def test_keyed_get_passes_the_field_list_on():
 
 
 def test_devices_are_fetched_in_one_request():
-    def _row(serial: str) -> SimpleNamespace:
+    def _row(serial: str, error: str = "") -> SimpleNamespace:
         dev = inventory.models.Device()
         dev.key.device_id.value = serial
-        return SimpleNamespace(value=dev, error=SimpleNamespace(value=""))
+        return SimpleNamespace(value=dev, error=SimpleNamespace(value=error))
 
     stub = MagicMock()
-    stub.GetSome.return_value = [_row("SN2"), _row("SN1")]
+    stub.GetSome.return_value = [
+        _row("SN2"),
+        _row("GONE", "not found"),
+        _row("SN1"),
+    ]
     with (
         patch.object(inventory.services, "DeviceServiceStub", return_value=stub),
         patch.object(

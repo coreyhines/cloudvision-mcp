@@ -81,9 +81,24 @@ _ALL = "https://cvp.example.com/api/resources/studio/v1/Studio/all"
 
 @pytest.mark.parametrize(
     "bad_filter",
-    [None, [], [{}], [{"key": {}}], [{"key": {"workspaceId": None}}], [_MAINLINE, {}]],
+    [
+        None,
+        [],
+        [{}],
+        [{"key": {}}],
+        [{"key": {"workspaceId": None}}],
+        [{"key": {"workspaceID": "ws-1"}}],
+        [{"workspaceId": "ws-1"}],
+        [{"state": "PENDING"}],
+        [{"state": "WORKSPACE_STATE_UNSPECIFIED"}],
+        [_MAINLINE, {}],
+        [_MAINLINE, {"noSuchField": "x"}],
+    ],
 )
-@pytest.mark.parametrize("uri", [_ALL, f"{_ALL}/", f"{_ALL}?partialEqFilter=x"])
+@pytest.mark.parametrize(
+    "uri",
+    [_ALL, f"{_ALL}/", f"{_ALL}?partialEqFilter=x", _ALL.replace("/all", "/al%6C")],
+)
 def test_unfiltered_bulk_read_is_refused_before_it_is_sent(uri, bad_filter) -> None:
     with patch.object(uri_fetch, "_build_opener") as build:
         out = uri_fetch.get_ndjson_all_values_with_bearer(

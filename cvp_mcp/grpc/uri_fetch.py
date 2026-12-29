@@ -94,23 +94,31 @@ delete_opener = _build_opener
 _orig_build_opener = _build_opener
 
 
-def _narrows(value: Any) -> bool:
-    """True when a filter entry holds at least one value to match on.
+def _narrows(entry: Any) -> bool:
+    """True when a filter entry matches on a field this server is known to use.
 
-    ``""`` counts: it is the mainline workspace id. ``{}`` and ``{"key": {}}``
-    match every row, so they are not a filter.
+    Only known fields count, so a mistyped one, which the API may ignore, is
+    not taken for a filter. ``""`` is a value: it is the mainline workspace id.
     """
-    if isinstance(value, dict):
-        return any(_narrows(v) for v in value.values())
-    if isinstance(value, list):
-        return any(_narrows(v) for v in value)
-    return value is not None
+    if not isinstance(entry, dict):
+        return False
+    key = entry.get("key")
+    if isinstance(key, dict) and any(
+        isinstance(key.get(name), str) for name in ("workspaceId", "studioId")
+    ):
+        return True
+    state = entry.get("state")
+    return (
+        isinstance(state, str)
+        and state.startswith("WORKSPACE_STATE_")
+        and state != "WORKSPACE_STATE_UNSPECIFIED"
+    )
 
 
 def _is_unfiltered_bulk_read(uri: str, json_body: dict[str, Any] | None) -> bool:
-    """True for a Resource API ``/all`` read that would return every row."""
-    path = urllib.parse.urlsplit(uri.strip()).path
-    if not path.rstrip("/").endswith("/all"):
+    """True for a Resource API ``/all`` read that could return every row."""
+    path = urllib.parse.unquote(urllib.parse.urlsplit(uri.strip()).path)
+    if not path.rstrip("/").lower().endswith("/all"):
         return False
     entries = (json_body or {}).get("partialEqFilter")
     # Entries are ORed, so one that matches everything undoes the others.

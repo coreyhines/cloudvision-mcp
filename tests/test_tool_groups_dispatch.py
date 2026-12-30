@@ -266,6 +266,7 @@ def test_studios_write_group_catalog_and_confirm_refusal(monkeypatch):
         "set_mss_inputs",
         "set_campus_svi_inputs",
         "set_telemetry_inputs",
+        "set_event_handlers",
     }
     assert "never submits" in group.description
     assert "never approves/executes change controls" in group.description
@@ -278,6 +279,7 @@ def test_studios_write_group_catalog_and_confirm_refusal(monkeypatch):
     assert "set_campus_svi_inputs" in schema["operations"]["description"]
     assert "set_mss_inputs" in schema["operations"]["description"]
     assert "set_telemetry_inputs" in schema["operations"]["description"]
+    assert "set_event_handlers" in schema["operations"]["description"]
     mss_help = next(
         a for a in group.help()["actions"] if a["action"] == "set_mss_inputs"
     )

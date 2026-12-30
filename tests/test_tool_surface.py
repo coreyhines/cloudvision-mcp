@@ -77,10 +77,10 @@ def test_every_read_group_help_lists_all_members(monkeypatch):
     _assert_group_help(module, build_groups())
 
 
-def test_write_group_help_lists_all_thirteen_members(monkeypatch):
+def test_write_group_help_lists_all_fourteen_members(monkeypatch):
     module = _reload(monkeypatch, "1")
     write_group = build_write_group()
 
-    assert len(write_group.members) == 13
+    assert len(write_group.members) == 14
     assert "set_campus_svi_inputs" in write_group.members
     _assert_group_help(module, [*build_groups(), write_group])

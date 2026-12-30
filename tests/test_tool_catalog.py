@@ -32,23 +32,24 @@ def test_always_on_groups():
 
 
 def test_legacy_flat_to_action_bijection():
-    assert len(LEGACY_FLAT_TO_ACTION) == 48
-    assert len(set(LEGACY_FLAT_TO_ACTION.values())) == 48
+    assert len(LEGACY_FLAT_TO_ACTION) == 49
+    assert len(set(LEGACY_FLAT_TO_ACTION.values())) == 49
     assert not any(name.startswith("__") for name in LEGACY_FLAT_TO_ACTION)
 
 
 def test_member_actions_includes_status_and_legacy_values():
-    assert len(MEMBER_ACTIONS) == 51
+    assert len(MEMBER_ACTIONS) == 52
     assert "compliance.config_status" in MEMBER_ACTIONS
     assert "compliance.image_status" in MEMBER_ACTIONS
     assert "device.lag_members" in MEMBER_ACTIONS
     assert "studios_write.set_campus_svi_inputs" in MEMBER_ACTIONS
+    assert "studios_write.set_event_handlers" in MEMBER_ACTIONS
     assert set(LEGACY_FLAT_TO_ACTION.values()) <= MEMBER_ACTIONS
 
 
 def test_member_bijection():
     assert set(iter_member_actions()) == MEMBER_ACTIONS
-    assert len(MEMBER_ACTIONS) == 51
+    assert len(MEMBER_ACTIONS) == 52
 
 
 def test_docstring_count_locked():

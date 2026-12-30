@@ -17,6 +17,9 @@ from cvp_mcp.grpc.studio_crud import (
 from cvp_mcp.grpc.studio_crud import (
     delete_cvp_studio as grpc_delete_studio,
 )
+from cvp_mcp.grpc.studio_event_handler_inputs import (
+    set_cvp_event_handler_inputs as grpc_set_event_handler_inputs,
+)
 from cvp_mcp.grpc.studio_inputs_generic import (
     set_cvp_studio_inputs as grpc_set_studio_inputs,
 )
@@ -307,6 +310,26 @@ def studios_write_set_telemetry_inputs(
         "set_telemetry_inputs_failed",
         "set_cvp_telemetry_inputs",
         grpc_set_telemetry_inputs,
+        workspace_id,
+        expected_inputs_sha256,
+        operations,
+        confirm=confirm,
+        preview_token_value=preview_token,
+    )
+
+
+def studios_write_set_event_handlers(
+    workspace_id: str,
+    expected_inputs_sha256: str,
+    operations: list[dict],
+    confirm: bool = False,
+    preview_token: str | None = None,
+) -> dict:
+    """Compare and set event handlers in the EOS Event Handler studio."""
+    return _write_call(
+        "set_event_handlers_failed",
+        "set_cvp_event_handler_inputs",
+        grpc_set_event_handler_inputs,
         workspace_id,
         expected_inputs_sha256,
         operations,
@@ -667,5 +690,37 @@ def members() -> dict[str, MemberSpec]:
                 **confirmation,
             },
             call=studios_write_set_telemetry_inputs,
+        ),
+        "set_event_handlers": MemberSpec(
+            action="set_event_handlers",
+            description=(
+                "Compare and set EOS event handlers that run a script in "
+                "/mnt/flash on named devices."
+            ),
+            required=["workspace_id", "expected_inputs_sha256", "operations"],
+            properties={
+                **workspace_id,
+                "expected_inputs_sha256": {
+                    "type": "string",
+                    "description": (
+                        "64-hex inputs_sha256 from studios.inputs for "
+                        "studio-eos-event-handler-pkg."
+                    ),
+                },
+                "operations": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": (
+                        "Event handler edits: upsert_event_handler {query, "
+                        "handler: {handlerName, triggerType on-boot|on-logging, "
+                        "actionCommand, loggingRegex, loggingPollInterval, delay, "
+                        "timeout, timeoutTerminate, asynchronous}}, or "
+                        "remove_event_handler {query, handlerName}. query is "
+                        "'device:SER1 OR device:SER2'."
+                    ),
+                },
+                **confirmation,
+            },
+            call=studios_write_set_event_handlers,
         ),
     }

@@ -94,6 +94,7 @@ LEGACY_FLAT_TO_ACTION: dict[str, str] = {
     "set_cvp_mss_policy_inputs": "studios_write.set_mss_inputs",
     "set_cvp_campus_svi_inputs": "studios_write.set_campus_svi_inputs",
     "set_cvp_telemetry_inputs": "studios_write.set_telemetry_inputs",
+    "set_cvp_event_handler_inputs": "studios_write.set_event_handlers",
 }
 
 _STATUS_ACTIONS: frozenset[str] = frozenset(

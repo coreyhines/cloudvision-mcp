@@ -72,6 +72,9 @@ class RootCasConfig:
     scope_error_message: str
     load_error_message: str
     digest_mismatch_message: str
+    # Set only for a studio that is known to come from a package. Its inputs are
+    # still ours to edit; the package owns the template and schema.
+    packaged_ok: bool = False
 
 
 def digest_malformed(value: Any) -> bool:
@@ -212,15 +215,13 @@ def run_root_inputs_cas(
             workspace_id=workspace,
             warnings=studio_warnings,
         )
-    if studio_obj.get("immutable") is True or studio_obj.get("from_package") is True:
+    # CloudVision reports from_package as the package name, not a boolean.
+    packaged = bool(studio_obj.get("from_package")) and not config.packaged_ok
+    if studio_obj.get("immutable") is True or packaged:
         return _refused(
             tool,
             _INPUTS_SOURCE,
-            (
-                "studio_from_package"
-                if studio_obj.get("from_package") is True
-                else "studio_immutable"
-            ),
+            ("studio_from_package" if packaged else "studio_immutable"),
             "Refusing Inputs write on an immutable or packaged studio.",
             details={"studio_id": studio_id},
             workspace_id=workspace,

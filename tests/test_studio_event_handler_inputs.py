@@ -187,6 +187,7 @@ def test_query_must_name_devices(kind, query):
         (_upsert(delay=True), "operations[0].handler.delay"),
         (_upsert(timeout="60"), "operations[0].handler.timeout"),
         (_upsert(timeout=3601), "operations[0].handler.timeout"),
+        (_upsert(timeout=9), "operations[0].handler.timeout"),
         (_upsert(timeout=...), "operations[0].handler.timeoutTerminate"),
         (_upsert(asynchronous="yes"), "operations[0].handler.asynchronous"),
         (_upsert(repeatInterval=5), "operations[0].handler.repeatInterval"),
@@ -286,7 +287,8 @@ def test_ambiguous_targets_refuse():
     assert _apply([_upsert()], twice)[2]["code"] == "event_handler_device_set_ambiguous"
     handler = _ui_handler("fragGuard", "x")
     doubled = {"deviceSets": [_set(QUERY, handler, handler)]}
-    assert _apply([_upsert()], doubled)[2]["code"] == "event_handler_name_ambiguous"
+    for op in (_upsert(), _remove(QUERY, "fragGuard")):
+        assert _apply([op], doubled)[2]["code"] == "event_handler_name_ambiguous"
 
 
 @pytest.mark.parametrize(
@@ -384,6 +386,13 @@ def test_preview_then_confirm_posts_once():
     written = json.loads(body["inputs"])
     assert written["deviceSets"][:2] == PRE_DOC["deviceSets"]
     assert len(written["deviceSets"]) == 3
+
+
+def test_packaged_studio_needs_the_explicit_exception(monkeypatch):
+    monkeypatch.setattr(evh._CAS_CONFIG, "packaged_ok", False)
+    with _mocked() as urlopen:
+        assert _code(_call([_upsert()])) == "studio_from_package"
+        urlopen.assert_not_called()
 
 
 def test_token_is_bound_to_the_operations():

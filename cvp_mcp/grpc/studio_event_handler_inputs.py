@@ -61,6 +61,7 @@ _CAS_CONFIG = RootCasConfig(
         "The current EOS Event Handler document does not match "
         "expected_inputs_sha256; re-read and retry."
     ),
+    packaged_ok=True,
 )
 
 _OP_KEYS: dict[str, frozenset[str]] = {
@@ -81,6 +82,7 @@ _HANDLER_KEYS = frozenset(
 )
 _TRIGGERS = ("on-boot", "on-logging")
 _MAX_SECONDS = 3600
+_MIN_TIMEOUT = 10  # the studio schema minimum
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _QUERY = re.compile(r"device:[A-Za-z0-9]+( OR device:[A-Za-z0-9]+)*")
@@ -173,7 +175,7 @@ def _handler(raw: Any, path: str) -> dict[str, Any]:
 
     advanced: dict[str, Any] = {}
     if "timeout" in raw:
-        advanced["timeout"] = _seconds(raw["timeout"], 1, f"{path}.timeout")
+        advanced["timeout"] = _seconds(raw["timeout"], _MIN_TIMEOUT, f"{path}.timeout")
     if "timeoutTerminate" in raw:
         advanced["timeoutTerminate"] = _flag(
             raw["timeoutTerminate"], f"{path}.timeoutTerminate"
@@ -331,11 +333,25 @@ def apply_operations(
             )
         device_set = matches[0] if matches else None
 
+        name = op.get("handlerName") or op["handler"]["handlerName"]
+        handlers = _set_handlers(device_set) if device_set else []
+        same = [i for i, h in enumerate(handlers) if h.get("handlerName") == name]
+        if len(same) > 1:
+            return (
+                after,
+                summary,
+                _error(
+                    "event_handler_name_ambiguous",
+                    "The device set has this handler name more than once; "
+                    "edit it in the CVP UI.",
+                    query=query,
+                    handlerName=name,
+                ),
+            )
+
         if op["op"] == "remove_event_handler":
-            name = op["handlerName"]
-            handlers = _set_handlers(device_set) if device_set else []
             kept = [h for h in handlers if h.get("handlerName") != name]
-            if device_set is None or len(kept) == len(handlers):
+            if device_set is None or not same:
                 return (
                     after,
                     summary,
@@ -355,7 +371,6 @@ def apply_operations(
             continue
 
         entry = copy.deepcopy(op["handler"])
-        name = entry["handlerName"]
         label = f"{query}: {name}"
         if device_set is None:
             device_set = {"inputs": {}, "tags": {"query": query}}
@@ -366,19 +381,6 @@ def apply_operations(
             device_set["inputs"]["config"] = {}
         config = device_set["inputs"]["config"]
         handlers = config["eventHandlers"] = _set_handlers(device_set)
-        same = [i for i, h in enumerate(handlers) if h.get("handlerName") == name]
-        if len(same) > 1:
-            return (
-                after,
-                summary,
-                _error(
-                    "event_handler_name_ambiguous",
-                    "The device set has this handler name more than once; "
-                    "edit it in the CVP UI.",
-                    query=query,
-                    handlerName=name,
-                ),
-            )
         if same:
             handlers[same[0]] = entry
             summary["replaced"].append(label)

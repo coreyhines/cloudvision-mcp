@@ -132,6 +132,7 @@ def test_no_new_bulk_read_without_review() -> None:
         "studio/v1/Inputs/all",
         "studio/v1/Studio/all",
         "workspace/v1/Workspace/all",
+        "workspace/v1/WorkspaceBuildDetails/all",
     }
     assert not re.findall(r"(?:Studio|Inputs|AssignedTags|Workspace)\w*Stub", source)
 

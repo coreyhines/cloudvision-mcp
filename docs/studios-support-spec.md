@@ -324,9 +324,9 @@ JSON paths so UI labels are not mistaken for rendered CLI.
 
 | | |
 | --- | --- |
-| **Endpoints** | `GET /api/resources/workspace/v1/Workspace?key.workspaceId=` and `GET /api/resources/workspace/v1/WorkspaceBuild?key.workspaceId=&key.buildId=` |
+| **Endpoints** | `GET /api/resources/workspace/v1/Workspace?key.workspaceId=` and `GET /api/resources/workspace/v1/WorkspaceBuild?key.workspaceId=&key.buildId=`. A failed build also `POST /api/resources/workspace/v1/WorkspaceBuildDetails/all` with `partialEqFilter` on that workspace id and build id |
 | **Parameters** | `workspace_id: str`; build tool also `build_id: str` |
-| **Returns** | Workspace: state, `cc_ids`, build responses mapping **as live JSON**. Build: `state`, `errors`, timestamps / version for proof-of-review |
+| **Returns** | Workspace: state, `cc_ids`, build responses mapping **as live JSON**. Build: `state`, `error`, timestamps. On `BUILD_STATE_FAIL`, `device_errors[]` with `device_id`, `stage`, and `errors[]` of `stage`, `studio` (when the API names it), `message`, and for config validation `configlet` and `line`. Lists are capped; truncation is reported with the original counts. Text after a secret keyword, password hashes, PEM blocks and URL logins are redacted; other quoted text, such as a rule name, stays. Success and in-progress builds keep the previous object and do not fetch details. If details cannot be read, the build state is still returned with a warning |
 
 ### Workspace build poll (phase 1; used by humans and later Phase 2)
 
@@ -406,7 +406,7 @@ Unit-test `get_ndjson_all_values_with_bearer` last-wins / invalid-line behaviour
 | `studios.search_templates` | 1 | POST Studio/all, workspace filter + client search |
 | `studios.list_workspaces` | 1 | POST Workspace/all with a `state` filter (default `pending`) |
 | `studios.get_workspace` | 1 | GET Workspace keyed |
-| `studios.get_build` | 1 | GET WorkspaceBuild keyed |
+| `studios.get_build` | 1 | GET WorkspaceBuild keyed; failed builds also POST WorkspaceBuildDetails/all filtered by workspace id and build id |
 | `compliance.designed_config` | 1 | POST compliance GetConfig `DESIGNED_CONFIG` |
 | Phase 2 write tools | 2 | see [`studios-phase2-spec.md`](studios-phase2-spec.md) |
 

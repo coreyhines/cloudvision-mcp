@@ -1,4 +1,4 @@
-"""Grouped MCP tool catalog — 48 operations behind 12 names (13 with writes).
+"""Grouped MCP tool catalog — 49 operations behind 12 names (13 with writes).
 
 Frozen member map and group names for the consolidated tool surface.
 ``build_groups()`` returns registered ``GroupedTool`` instances (empty until
@@ -26,7 +26,7 @@ from cvp_mcp.members import (
     topology,
 )
 
-DOCSTRING_SURFACE = "48 operations behind 12 names (13 with writes)"
+DOCSTRING_SURFACE = "49 operations behind 12 names (13 with writes)"
 
 ALWAYS_ON_GROUPS: frozenset[str] = frozenset(
     {
@@ -87,6 +87,7 @@ LEGACY_FLAT_TO_ACTION: dict[str, str] = {
     "set_cvp_access_interface_description": "studios_write.set_description",
     "set_cvp_access_interface_port_profile": "studios_write.set_port_profile",
     "set_cvp_access_interface_trunk_vlans": "studios_write.set_trunk_vlans",
+    "set_cvp_access_interface_address_locking": "studios_write.set_address_locking",
     "set_cvp_studio_inputs": "studios_write.set_inputs",
     "assign_cvp_studio_tags": "studios_write.assign_tags",
     "create_cvp_studio": "studios_write.create_studio",

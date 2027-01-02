@@ -602,7 +602,11 @@ def members() -> dict[str, MemberSpec]:
         ),
         "set_mss_inputs": MemberSpec(
             action="set_mss_inputs",
-            description="Compare and set MSS policy inputs.",
+            description=(
+                "Compare and set MSS policy inputs. Rule upserts may carry "
+                "optional sourcesOperation and destinationsOperation "
+                "(union or intersection)."
+            ),
             required=["workspace_id", "expected_inputs_sha256", "operations"],
             properties={
                 **workspace_id,
@@ -618,7 +622,10 @@ def members() -> dict[str, MemberSpec]:
                     "items": {"type": "object"},
                     "description": (
                         "MSS edits using op upsert|remove|set_policy_rules against "
-                        "staticGroups|services|rules|policies."
+                        "staticGroups|services|rules|policies. Rule keys: name, "
+                        "action, sources, destinations, services, packet, direction; "
+                        "optional monitorName, sourcesOperation, destinationsOperation "
+                        "(union or intersection)."
                     ),
                 },
                 **confirmation,

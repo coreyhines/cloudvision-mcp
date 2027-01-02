@@ -1,0 +1,85 @@
+{
+  "studio_id": "studio-mss-service",
+  "workspace_id": "",
+  "path_values": [],
+  "note": "Invented document for tests. Not a CloudVision capture.",
+  "inputs": {
+    "acceptedGroups": [],
+    "hiddenIntersectedGroupsMapper": [
+      {
+        "intersectedGroupId": 1,
+        "intersectedGroups": ["app-servers", "db-clients"]
+      }
+    ],
+    "monitorObjects": [
+      {
+        "name": "monitor-node"
+      }
+    ],
+    "policies": [
+      {
+        "description": null,
+        "name": "POL1",
+        "policyRules": ["allow-app-db"]
+      }
+    ],
+    "rules": [
+      {
+        "action": "forward",
+        "destinations": ["app-servers"],
+        "destinationsOperation": "intersection",
+        "direction": true,
+        "name": "allow-app-db",
+        "packet": "any",
+        "services": ["https"],
+        "sources": ["app-servers", "db-clients"],
+        "sourcesOperation": "intersection"
+      },
+      {
+        "action": "forward",
+        "destinations": ["<any>"],
+        "destinationsOperation": "intersection",
+        "direction": true,
+        "monitorName": "monitor-node",
+        "name": "monitor-any",
+        "packet": "any",
+        "services": ["<any>"],
+        "sources": ["<any>"],
+        "sourcesOperation": "intersection"
+      }
+    ],
+    "services": [
+      {
+        "configurations": [
+          {
+            "destinationports": "443",
+            "protocol": "tcp",
+            "sourceports": "all"
+          }
+        ],
+        "name": "https",
+        "protocols": "TCP/UDP"
+      }
+    ],
+    "staticGroups": [
+      {
+        "membership": {
+          "members": ["192.0.2.10/32"]
+        },
+        "name": "app-servers"
+      },
+      {
+        "membership": {
+          "members": ["192.0.2.20/32"]
+        },
+        "name": "db-clients"
+      },
+      {
+        "membership": {
+          "members": ["2001:db8::10/128"]
+        },
+        "name": "dns-clients"
+      }
+    ]
+  }
+}

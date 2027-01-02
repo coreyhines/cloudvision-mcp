@@ -10,6 +10,10 @@ The fixture is the live **post-change** mainline root row captured 2026-09-02
 (after the rogue-DHCP change controls). ``_pre_document`` strips those entries
 back out so the worked example can be replayed against the "before" state and
 proven to reproduce the fixture byte-for-byte (after canonicalisation).
+
+``inputs_mss_service_root_operations_invented.json`` is a small invented
+document, not a capture. It carries ``sourcesOperation`` /
+``destinationsOperation`` on every rule.
 """
 
 from __future__ import annotations
@@ -32,6 +36,15 @@ FIXTURE_PATH = (
 FIXTURE = json.loads(FIXTURE_PATH.read_text())
 POST_DOC = FIXTURE["inputs"]
 POST_SHA = inputs_sha256(POST_DOC)
+
+OPS_FIXTURE_PATH = (
+    Path(__file__).parent
+    / "fixtures"
+    / "inputs_mss_service_root_operations_invented.json"
+)
+OPS_FIXTURE = json.loads(OPS_FIXTURE_PATH.read_text())
+OPS_DOC = OPS_FIXTURE["inputs"]
+OPS_SHA = inputs_sha256(OPS_DOC)
 
 STUDIO_ID = "studio-mss-service"
 WORKSPACE = "ws-mcp-mss-test-20260902-abcd1234"
@@ -446,6 +459,26 @@ def test_lint_ignores_pre_existing_text_in_untouched_leaves():
         ("rules", _rule(packet="ip"), ".entry.packet"),
         ("rules", _rule(sources=()), ".entry.sources"),
         ("rules", {**_rule(), "description": "x"}, ".entry.description"),
+        (
+            "rules",
+            {**_rule(), "sourcesOperation": "both"},
+            ".entry.sourcesOperation",
+        ),
+        (
+            "rules",
+            {**_rule(), "destinationsOperation": "BOTH"},
+            ".entry.destinationsOperation",
+        ),
+        (
+            "rules",
+            {**_rule(), "sourcesOperation": ["intersection"]},
+            ".entry.sourcesOperation",
+        ),
+        (
+            "rules",
+            {**_rule(), "destinationsOperation": 1},
+            ".entry.destinationsOperation",
+        ),
         (
             "policies",
             {"name": "POL1", "policyRules": ["monitor"], "vrf": "x"},
@@ -1538,3 +1571,360 @@ def test_fixture_entries_use_only_allowlisted_keys():
     for service in POST_DOC["services"]:
         for config in service["configurations"]:
             assert set(config) <= mss._SERVICE_CONFIG_KEYS
+
+
+def _ops_rule(
+    name="t-rule",
+    action="forward",
+    sources=("app-servers",),
+    destinations=("db-clients",),
+    services=("https",),
+    **extra,
+):
+    rule = {
+        "name": name,
+        "action": action,
+        "sources": list(sources),
+        "destinations": list(destinations),
+        "services": list(services),
+        "packet": "any",
+        "direction": True,
+    }
+    rule.update(extra)
+    return rule
+
+
+def _call_ops(operations, *, document=None, confirm=False, token=None):
+    doc = OPS_DOC if document is None else document
+    return mss.set_cvp_mss_policy_inputs(
+        DATADICT,
+        WORKSPACE,
+        inputs_sha256(doc),
+        operations,
+        confirm=confirm,
+        preview_token_value=token,
+    )
+
+
+def test_invented_operations_fixture_is_not_claimed_as_a_capture():
+    assert "Invented" in OPS_FIXTURE["note"]
+    assert "capture" in OPS_FIXTURE["note"]
+    for rule in OPS_DOC["rules"]:
+        assert rule["sourcesOperation"] == "intersection"
+        assert rule["destinationsOperation"] == "intersection"
+
+
+def test_rule_operations_union_and_intersection_are_accepted():
+    ops = [
+        {
+            "op": "upsert",
+            "collection": "rules",
+            "entry": _rule(
+                sourcesOperation="union", destinationsOperation="intersection"
+            ),
+        }
+    ]
+    with _mocked() as mocks:
+        env = _call(ops)
+    assert _obj(env)["outcome"] == "preview", env
+    posted = json.loads(_obj(env)["request_body"]["inputs"])
+    written = next(r for r in posted["rules"] if r["name"] == "t-rule")
+    assert written["sourcesOperation"] == "union"
+    assert written["destinationsOperation"] == "intersection"
+    mocks["urlopen"].assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["sourcesOperation", "destinationsOperation"])
+def test_rule_operation_wrong_value_names_path_and_allowed_values(field):
+    with _mocked() as mocks:
+        env = _call(
+            [
+                {
+                    "op": "upsert",
+                    "collection": "rules",
+                    "entry": {**_rule(), field: "both"},
+                }
+            ]
+        )
+    _refused_no_http(env, "mss_operation_invalid", mocks)
+    assert _details(env)["path"] == f"operations[0].entry.{field}"
+    assert "union" in _details(env)["reason"]
+    assert "intersection" in _details(env)["reason"]
+    mocks["workspace_get"].assert_not_called()
+
+
+def test_replace_rule_keeps_stored_operations_when_omitted():
+    document = copy.deepcopy(OPS_DOC)
+    document["rules"][0]["sourcesOperation"] = "union"
+    entry = copy.deepcopy(document["rules"][0])
+    entry["direction"] = False
+    del entry["sourcesOperation"]
+    del entry["destinationsOperation"]
+    with _mocked(rows=[_row("", document)]) as mocks:
+        env = _call_ops(
+            [{"op": "upsert", "collection": "rules", "entry": entry}], document=document
+        )
+    obj = _obj(env)
+    assert obj["outcome"] == "preview", env
+    posted = json.loads(obj["request_body"]["inputs"])
+    written = next(r for r in posted["rules"] if r["name"] == "allow-app-db")
+    assert written["sourcesOperation"] == "union"
+    assert written["destinationsOperation"] == "intersection"
+    assert written["direction"] is False
+    mocks["urlopen"].assert_not_called()
+
+
+def test_stored_null_operation_with_several_groups_is_refused():
+    document = copy.deepcopy(OPS_DOC)
+    document["rules"][0]["sourcesOperation"] = None
+    entry = copy.deepcopy(document["rules"][0])
+    del entry["sourcesOperation"]
+    with _mocked(rows=[_row("", document)]):
+        env = _call_ops(
+            [{"op": "upsert", "collection": "rules", "entry": entry}],
+            document=document,
+        )
+    assert _details(env)["path"] == "operations[0].entry.sourcesOperation"
+
+
+def test_rule_without_operations_gets_no_mapper_warning():
+    document = copy.deepcopy(OPS_DOC)
+    for rule in document["rules"]:
+        del rule["sourcesOperation"]
+        del rule["destinationsOperation"]
+    entry = _ops_rule(sources=("app-servers", "dns-clients"))
+    with _mocked(rows=[_row("", document)]):
+        env = _call_ops(
+            [{"op": "upsert", "collection": "rules", "entry": entry}],
+            document=document,
+        )
+    assert _obj(env)["outcome"] == "preview", env
+    assert not any("mapper_missing" in w for w in env["warnings"])
+
+
+def test_operation_from_an_earlier_step_counts_for_the_next_one():
+    document = copy.deepcopy(OPS_DOC)
+    for rule in document["rules"]:
+        del rule["sourcesOperation"]
+        del rule["destinationsOperation"]
+    ops = [
+        {"op": "upsert", "collection": "rules", "entry": entry}
+        for entry in (
+            _ops_rule("first", sourcesOperation="union"),
+            _ops_rule("second"),
+        )
+    ]
+    with _mocked(rows=[_row("", document)]):
+        env = _call_ops(ops, document=document)
+    posted = json.loads(_obj(env)["request_body"]["inputs"])
+    second = next(r for r in posted["rules"] if r["name"] == "second")
+    assert second["sourcesOperation"] == "intersection"
+
+
+def test_replace_rule_overwrites_operation_when_caller_gives_one():
+    entry = copy.deepcopy(OPS_DOC["rules"][0])
+    entry["sourcesOperation"] = "union"
+    with _mocked(rows=[_row("", OPS_DOC)]) as mocks:
+        env = _call_ops([{"op": "upsert", "collection": "rules", "entry": entry}])
+    posted = json.loads(_obj(env)["request_body"]["inputs"])
+    written = next(r for r in posted["rules"] if r["name"] == "allow-app-db")
+    assert written["sourcesOperation"] == "union"
+    assert written["destinationsOperation"] == "intersection"
+    mocks["urlopen"].assert_not_called()
+
+
+def test_new_rule_fills_intersection_when_each_side_has_at_most_one_group():
+    ops = [{"op": "upsert", "collection": "rules", "entry": _ops_rule()}]
+    with _mocked(rows=[_row("", OPS_DOC)]) as mocks:
+        env = _call_ops(ops)
+    obj = _obj(env)
+    assert obj["outcome"] == "preview", env
+    posted = json.loads(obj["request_body"]["inputs"])
+    written = next(r for r in posted["rules"] if r["name"] == "t-rule")
+    assert written["sourcesOperation"] == "intersection"
+    assert written["destinationsOperation"] == "intersection"
+    assert (
+        "mss_rule_operation_filled:t-rule:sourcesOperation:intersection"
+        in env["warnings"]
+    )
+    assert (
+        "mss_rule_operation_filled:t-rule:destinationsOperation:intersection"
+        in env["warnings"]
+    )
+    mocks["urlopen"].assert_not_called()
+
+
+def test_first_rule_of_an_empty_document_gets_the_operations():
+    document = copy.deepcopy(OPS_DOC)
+    document["rules"] = []
+    document["policies"] = []
+    ops = [{"op": "upsert", "collection": "rules", "entry": _ops_rule()}]
+    with _mocked(rows=[_row("", document)]):
+        env = _call_ops(ops, document=document)
+    obj = _obj(env)
+    assert obj["outcome"] == "preview", env
+    written = json.loads(obj["request_body"]["inputs"])["rules"][0]
+    assert written["sourcesOperation"] == "intersection"
+    assert written["destinationsOperation"] == "intersection"
+
+
+def test_new_rule_with_several_groups_and_no_operation_is_refused():
+    ops = [
+        {
+            "op": "upsert",
+            "collection": "rules",
+            "entry": _ops_rule(sources=("app-servers", "dns-clients")),
+        }
+    ]
+    with _mocked(rows=[_row("", OPS_DOC)]) as mocks:
+        env = _call_ops(ops)
+    _refused_no_http(env, "mss_operation_invalid", mocks)
+    assert _details(env)["path"] == "operations[0].entry.sourcesOperation"
+    assert "union" in _details(env)["reason"]
+    assert "intersection" in _details(env)["reason"]
+
+
+def test_intersection_with_several_groups_warns_without_mapper_entry():
+    ops = [
+        {
+            "op": "upsert",
+            "collection": "rules",
+            "entry": _ops_rule(
+                sources=("app-servers", "dns-clients"),
+                sourcesOperation="intersection",
+                destinationsOperation="intersection",
+            ),
+        }
+    ]
+    with _mocked(rows=[_row("", OPS_DOC)]) as mocks:
+        env = _call_ops(ops)
+    assert _obj(env)["outcome"] == "preview", env
+    assert (
+        "mss_rule_intersection_mapper_missing:t-rule:sourcesOperation"
+        in env["warnings"]
+    )
+    mocks["urlopen"].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "sources", [("app-servers", "db-clients"), ("db-clients", "app-servers")]
+)
+def test_intersection_with_matching_mapper_entry_does_not_warn(sources):
+    ops = [
+        {
+            "op": "upsert",
+            "collection": "rules",
+            "entry": _ops_rule(
+                "allow-app-db",
+                sources=sources,
+                destinations=("app-servers",),
+                sourcesOperation="intersection",
+                destinationsOperation="intersection",
+            ),
+        }
+    ]
+    with _mocked(rows=[_row("", OPS_DOC)]) as mocks:
+        env = _call_ops(ops)
+    assert _obj(env)["outcome"] == "preview", env
+    assert not any(
+        w.startswith("mss_rule_intersection_mapper_missing:") for w in env["warnings"]
+    )
+    mocks["urlopen"].assert_not_called()
+
+
+def test_union_with_several_groups_does_not_need_mapper():
+    ops = [
+        {
+            "op": "upsert",
+            "collection": "rules",
+            "entry": _ops_rule(
+                sources=("app-servers", "dns-clients"),
+                sourcesOperation="union",
+                destinationsOperation="intersection",
+            ),
+        }
+    ]
+    with _mocked(rows=[_row("", OPS_DOC)]) as mocks:
+        env = _call_ops(ops)
+    assert _obj(env)["outcome"] == "preview", env
+    assert not any(
+        w.startswith("mss_rule_intersection_mapper_missing:") for w in env["warnings"]
+    )
+    mocks["urlopen"].assert_not_called()
+
+
+def test_operations_document_preview_digest_and_cross_refs_work():
+    with _mocked(rows=[_row("", OPS_DOC)]) as mocks:
+        env = _call_ops(
+            [
+                {
+                    "op": "upsert",
+                    "collection": "staticGroups",
+                    "entry": {
+                        "name": "app-servers",
+                        "membership": {"members": ["192.0.2.10/32"]},
+                    },
+                }
+            ]
+        )
+    obj = _obj(env)
+    assert obj["outcome"] == "preview", env
+    assert obj["before_sha256"] == OPS_SHA
+    mocks["urlopen"].assert_not_called()
+
+    with _mocked(rows=[_row("", OPS_DOC)]) as mocks:
+        env = _call_ops(
+            [{"op": "remove", "collection": "staticGroups", "name": "app-servers"}]
+        )
+    _refused_no_http(env, "mss_reference_unresolved", mocks)
+
+
+def test_stored_rule_operation_wrong_type_is_malformed():
+    doc = copy.deepcopy(OPS_DOC)
+    doc["rules"][0]["sourcesOperation"] = ["intersection"]
+    with _mocked(rows=[_row("", doc)]) as mocks:
+        env = _call_ops(
+            [
+                {
+                    "op": "upsert",
+                    "collection": "staticGroups",
+                    "entry": {
+                        "name": "extra-hosts",
+                        "membership": {"members": ["192.0.2.30/32"]},
+                    },
+                }
+            ],
+            document=doc,
+        )
+    _refused_no_http(env, "mss_document_malformed", mocks)
+    assert _details(env)["path"] == "$.rules[0].sourcesOperation"
+
+
+def test_old_capture_rules_without_operations_still_preview():
+    ops = [
+        {
+            "op": "upsert",
+            "collection": "rules",
+            "entry": _entry("rules", "drop-dns-to-pdu4"),
+        }
+    ]
+    with _mocked() as mocks:
+        env = _call(ops)
+    assert _obj(env)["outcome"] == "preview", env
+    posted = json.loads(_obj(env)["request_body"]["inputs"])
+    written = next(r for r in posted["rules"] if r["name"] == "drop-dns-to-pdu4")
+    assert "sourcesOperation" not in written
+    assert "destinationsOperation" not in written
+    mocks["urlopen"].assert_not_called()
+
+
+def test_invented_fixture_entries_use_only_allowlisted_keys():
+    allowed = {
+        "staticGroups": mss._GROUP_KEYS,
+        "services": mss._SERVICE_KEYS,
+        "rules": mss._RULE_KEYS,
+        "policies": mss._POLICY_KEYS,
+    }
+    for collection, keys in allowed.items():
+        for entry in OPS_DOC[collection]:
+            assert set(entry) <= keys, (collection, entry["name"], set(entry) - keys)

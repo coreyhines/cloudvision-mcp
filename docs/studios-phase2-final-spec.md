@@ -254,7 +254,7 @@ with path. Types are checked. **Subject to the D.0 fixture.**
 | --- | --- | --- |
 | `staticGroups` | `name`, `membership.members` | `members`: non-empty list of IPv4/IPv6 CIDR strings, **`strict=True`** (`10.0.3.4/8` is refused as a host-bits typo, not widened); **`prefixlen == 0` refused** and a union that collapses to the whole family space (two `/1`s) refused (F-C2 + code review C2). Members wider than `/24` (v4) / `/64` (v6) warn `mss_group_broad:<group>:<member>`. `name` must not collide with any `acceptedGroups[].name` (F-C4). No `staticExceptionList` / `enableStaticExceptionList`. |
 | `services` | `name`, `protocols`, `configurations[]` with `protocol`, `sourceports`, `destinationports`, optional `icmpTypes` | `protocols` ∈ `TCP/UDP`, `ICMP`. `protocol` ∈ `tcp`, `udp`, `icmp`. Ports: `all`, single `1–65535`, `a-b` range, or comma list of those. `icmpTypes` (optional): `all` or comma list of ints 0–255. `configurations` non-empty. |
-| `rules` | `name`, `action`, `sources`, `destinations`, `services`, `packet`, `direction`, optional `monitorName` | No `description` (the wire has none). `action` ∈ `forward`, `drop`. `sources`/`destinations`: non-empty lists of distinct group names, or exactly `["<any>"]` — **`<any>` may not share a list with a name** (`["<any>", "x"]` is any on the wire; code review C1). `services`: same rule over service names. `packet` = `any`. `direction`: bool. `monitorName` allowed on any action, must name an existing `monitorObjects[].name` (checked per op, path `operations[N].entry.monitorName`). |
+| `rules` | `name`, `action`, `sources`, `destinations`, `services`, `packet`, `direction`, optional `monitorName`, optional `sourcesOperation`, optional `destinationsOperation` | No `description` (the wire has none). `action` ∈ `forward`, `drop`. `sources`/`destinations`: non-empty lists of distinct group names, or exactly `["<any>"]` — **`<any>` may not share a list with a name** (`["<any>", "x"]` is any on the wire; code review C1). `services`: same rule over service names. `packet` = `any`. `direction`: bool. `monitorName` allowed on any action, must name an existing `monitorObjects[].name` (checked per op, path `operations[N].entry.monitorName`). `sourcesOperation` / `destinationsOperation`, when present, ∈ `union`, `intersection`. On a document whose rules already store those keys, or that has no rules yet, a changed rule keeps the stored value when the caller omits it. A new or incomplete rule with at most one group on that side is filled with `intersection` (preview warning `mss_rule_operation_filled:<rule>:<field>:intersection`). Several groups and no value → `mss_operation_invalid`. `intersection` with two or more groups and no matching `hiddenIntersectedGroupsMapper` entry warns `mss_rule_intersection_mapper_missing:<rule>:<field>` (the CloudVision UI autofill writes that mapper; this tool cannot). |
 | `policies` | `name`, `description`, `policyRules` | `policyRules`: list of rule names, unique. |
 
 **Referential integrity** on the **result** document after all ops: every group
@@ -277,6 +277,8 @@ brick every unrelated edit (the tool may be the way to remove it).
 - `mss_rule_broad:<rule>` — `action: drop` with both `sources` and `destinations` `<any>` (services narrowed); touched rules only.
 - `mss_rule_too_broad_existing:<rule>` / `mss_group_broad:<group>:<member>` — pre-existing fabric drop, or a touched group wider than `/24` / `/64`.
 - `mss_rule_shadowed:<policy>:<rule>` — a policy places a `forward` rule with all three `<any>` before any `drop` rule (the `monitor` rule on this tenant; operator wants drops ahead of it).
+- `mss_rule_operation_filled:<rule>:<field>:intersection` — a written rule omitted `sourcesOperation` or `destinationsOperation` and the tool filled `intersection`.
+- `mss_rule_intersection_mapper_missing:<rule>:<field>` — a touched rule uses `intersection` with two or more groups and `hiddenIntersectedGroupsMapper` has no entry for that group list. The workspace build fails until the CloudVision UI autofill writes the mapper.
 - `inputs_unchanged` — zero changed leaves after all ops; preview still returned.
 
 ### D.5 Write shape (five steps, same as 2.0)
@@ -301,7 +303,8 @@ brick every unrelated edit (the tool may be the way to remove it).
    plus `acceptedGroups` / `monitorObjects` an object with a plain non-empty
    string `name`, unique per collection; rule `sources` / `destinations` /
    `services` and policy `policyRules` lists of strings; `monitorName` string or
-   absent → else `mss_document_malformed` with the JSON path. The tool re-posts
+   absent; `sourcesOperation` / `destinationsOperation` string or absent → else
+   `mss_document_malformed` with the JSON path. The tool re-posts
    the whole document, so a shape it cannot reason about is never rewritten.
    `before_sha256 = inputs_sha256(document)`. Mismatch
    with `expected_inputs_sha256` → `inputs_digest_mismatch` with

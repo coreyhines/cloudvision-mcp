@@ -173,7 +173,7 @@ Registered only when `CLOUDVISION_MCP_ALLOW_WRITES=1` is set before the process 
 | `studios_write.set_inputs` | Generic path-scoped Inputs write, description-only leaf allowlist, never the root path |
 | `studios_write.assign_tags` | Replace a studio's tag query with `expected_current_query` CAS |
 | `studios_write.create_studio` / `studios_write.delete_studio` | Studio upsert / remove with EOS lint on templates |
-| `studios_write.set_mss_inputs` | Compare-and-set MSS Service policy inputs; CAS on `inputs_sha256` from `studios.inputs` |
+| `studios_write.set_mss_inputs` | Compare-and-set MSS Service policy inputs; CAS on `inputs_sha256` from `studios.inputs`. Rule upserts accept optional `sourcesOperation` and `destinationsOperation` (`union` or `intersection`) |
 | `studios_write.set_event_handlers` | Compare-and-set event handlers in the EOS Event Handler studio. The action can only run a script in `/mnt/flash`, on devices named by serial |
 
 Claude Code in auto mode can deny MCP calls without a prompt. Allowlist the

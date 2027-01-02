@@ -223,7 +223,10 @@ def members() -> dict[str, MemberSpec]:
         ),
         "get_build": MemberSpec(
             action="get_build",
-            description="Get workspace build status.",
+            description=(
+                "Get workspace build status. A failed build also returns "
+                "per-device errors: stage, studio when named, and message."
+            ),
             required=["workspace_id", "build_id"],
             properties={
                 **workspace_id,

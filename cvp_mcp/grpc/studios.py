@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from cvp_mcp.errors import sanitize_warning
 from cvp_mcp.grpc.config import (
     _cvp_https_base,
     _inventory_lookup_device,
@@ -692,6 +694,279 @@ def get_cvp_workspace(datadict: dict[str, Any], workspace_id: str) -> dict[str, 
     )
 
 
+# Failed-build error payload caps. Device details can quote generated CLI.
+MAX_BUILD_ERROR_DEVICES = 25
+MAX_BUILD_ERROR_MESSAGES = 10
+MAX_BUILD_ERROR_MESSAGE_CHARS = 240
+_FAILED_BUILD_STATE = "BUILD_STATE_FAIL"
+# Error text can quote configuration. Everything after a word that introduces a
+# secret is dropped up to the end of the line, quoted or not. When the word ends
+# the line, the next line goes too. The words also count inside names such as
+# admin_password or apiKey; the short ones only as a part of their own.
+_SECRET_WORDS = re.compile(
+    r"(\b[\w-]*(?:secret|password|passwd|passphrase|community|token|bearer"
+    r"|authorization|credential)[\w-]*"
+    r"|\b(?:[\w-]*[_-])?(?:key|md5|sha512|auth|priv|psk)(?:[_-][\w-]*)?\b"
+    r"|\b(?i:api|private|secret|shared|access)key\b)"
+    r"(?:[ \t]*\r?\n)?[^\r\n]+",
+    re.IGNORECASE,
+)
+_PEM_BLOCK = re.compile(r"-----BEGIN .*?(?:-----END [^\r\n]*|\Z)", re.DOTALL)
+_CRYPT_HASH = re.compile(r"\$\d\w?\$\S+")
+_URL_LOGIN = re.compile(r"(?<=://)[^/\s@]+@|[^/\s@:]+:[^/\s@]+@")
+_REDACTED = "[redacted]"
+
+
+def _map_values(container: Any) -> dict[str, Any]:
+    if not isinstance(container, dict):
+        return {}
+    values = container.get("values")
+    return values if isinstance(values, dict) else {}
+
+
+def _list_values(container: Any) -> list[Any]:
+    if isinstance(container, list):
+        return container
+    if isinstance(container, dict):
+        values = container.get("values")
+        if isinstance(values, list):
+            return values
+    return []
+
+
+def _redact_secrets(message: str) -> str:
+    message = _PEM_BLOCK.sub(_REDACTED, message)
+    message = _SECRET_WORDS.sub(rf"\1 {_REDACTED}", message)
+    message = _CRYPT_HASH.sub(_REDACTED, message)
+    return _URL_LOGIN.sub(f"{_REDACTED}@", message)
+
+
+def _clip_error_message(message: str) -> tuple[str, bool]:
+    cleaned = _redact_secrets(message)
+    if len(cleaned) <= MAX_BUILD_ERROR_MESSAGE_CHARS:
+        return cleaned, False
+    return cleaned[:MAX_BUILD_ERROR_MESSAGE_CHARS], True
+
+
+def _error_row(stage: str, studio: str | None, message: str) -> dict[str, Any] | None:
+    text = (message or "").strip()
+    if not text:
+        return None
+    clipped, truncated = _clip_error_message(text)
+    row: dict[str, Any] = {
+        "stage": stage,
+        "studio": studio,
+        "message": clipped,
+    }
+    if truncated:
+        row["message_truncated"] = True
+    return row
+
+
+def _input_error_messages(errors: Any) -> list[str]:
+    out: list[str] = []
+    for item in _list_values(errors):
+        if isinstance(item, str):
+            out.append(item)
+            continue
+        if isinstance(item, dict):
+            out.append(_as_str(item.get("message")))
+    return out
+
+
+def _collect_detail_errors(row: dict[str, Any]) -> list[dict[str, Any]]:
+    errors: list[dict[str, Any]] = []
+
+    def _add(
+        stage: str,
+        studio: str | None,
+        message: str,
+        **where: Any,
+    ) -> None:
+        item = _error_row(stage, studio, message)
+        if item is not None:
+            item.update({k: v for k, v in where.items() if v not in (None, "")})
+            errors.append(item)
+
+    input_stage = "BUILD_STAGE_INPUT_VALIDATION"
+    input_results = row.get("inputValidationResults") or row.get(
+        "input_validation_results"
+    )
+    for studio, result in _map_values(input_results).items():
+        if not isinstance(result, dict):
+            continue
+        studio_id = str(studio) if studio else None
+        for message in _input_error_messages(
+            result.get("inputSchemaErrors") or result.get("input_schema_errors")
+        ):
+            _add(input_stage, studio_id, message)
+        for message in _input_error_messages(
+            result.get("inputValueErrors") or result.get("input_value_errors")
+        ):
+            _add(input_stage, studio_id, message)
+        for message in _input_error_messages(
+            result.get("otherErrors") or result.get("other_errors")
+        ):
+            _add(input_stage, studio_id, message)
+        hierarchy = result.get("hierarchyErrors") or result.get("hierarchy_errors")
+        for item in _list_values(hierarchy):
+            if isinstance(item, dict):
+                _add(input_stage, studio_id, _as_str(item.get("message")))
+
+    configlet_stage = "BUILD_STAGE_CONFIGLET_BUILD"
+    configlet_results = row.get("configletBuildResults") or row.get(
+        "configlet_build_results"
+    )
+    for studio, result in _map_values(configlet_results).items():
+        if not isinstance(result, dict):
+            continue
+        studio_id = str(studio) if studio else None
+        template_errors = result.get("templateErrors") or result.get("template_errors")
+        for item in _list_values(template_errors):
+            if not isinstance(item, dict):
+                continue
+            # ``detail`` is a backtrace and can quote generated config.
+            message = _as_str(item.get("exceptionMsg") or item.get("exception_msg"))
+            if not message:
+                message = _as_str(item.get("exception"))
+            _add(configlet_stage, studio_id, message)
+        _add(
+            configlet_stage,
+            studio_id,
+            _as_str(result.get("otherError") or result.get("other_error")),
+        )
+        for message in _input_error_messages(
+            result.get("inputErrors") or result.get("input_errors")
+        ):
+            _add(configlet_stage, studio_id, message)
+
+    config_stage = "BUILD_STAGE_CONFIG_VALIDATION"
+    config_result = row.get("configValidationResult") or row.get(
+        "config_validation_result"
+    )
+    if isinstance(config_result, dict):
+        for item in _list_values(config_result.get("errors")):
+            if isinstance(item, dict):
+                _add(
+                    config_stage,
+                    None,
+                    _as_str(item.get("errorMsg") or item.get("error_msg")),
+                    configlet=item.get("configletName") or item.get("configlet_name"),
+                    line=item.get("lineNum") or item.get("line_num"),
+                )
+
+    image_stage = "BUILD_STAGE_IMAGE_VALIDATION"
+    image_result = row.get("imageValidationResult") or row.get(
+        "image_validation_result"
+    )
+    if isinstance(image_result, dict):
+        for item in _list_values(image_result.get("errors")):
+            if isinstance(item, dict):
+                _add(
+                    image_stage,
+                    None,
+                    _as_str(item.get("errorMsg") or item.get("error_msg")),
+                )
+        _add(
+            image_stage,
+            None,
+            _as_str(
+                image_result.get("imageInputError")
+                or image_result.get("image_input_error")
+            ),
+        )
+    return errors
+
+
+def _detail_in_scope(row: dict[str, Any], workspace_id: str, build_id: str) -> bool:
+    key = row.get("key") if isinstance(row.get("key"), dict) else {}
+    wid = _as_str(key.get("workspaceId") or key.get("workspace_id"))
+    bid = _as_str(key.get("buildId") or key.get("build_id"))
+    return wid == workspace_id and bid == build_id
+
+
+def _device_id_from_detail(row: dict[str, Any]) -> str:
+    key = row.get("key") if isinstance(row.get("key"), dict) else {}
+    return _as_str(key.get("deviceId") or key.get("device_id"))
+
+
+def _attach_failed_build_details(
+    datadict: dict[str, Any],
+    token: str,
+    base: str,
+    workspace_id: str,
+    build_id: str,
+    out: dict[str, Any],
+    warnings: list[str],
+) -> str:
+    """Load per-device errors for a failed build. Never raises."""
+    uri = f"{base}/api/resources/workspace/v1/WorkspaceBuildDetails/all"
+    try:
+        values, err, nd_warns = get_ndjson_all_values_with_bearer(
+            uri,
+            token,
+            cafile=datadict.get("cert"),
+            cvp_endpoint=str(datadict.get("cvp") or ""),
+            max_bytes=_NDJSON_MAX_BYTES,
+            partial_eq_filter=[
+                {"key": {"workspaceId": workspace_id, "buildId": build_id}}
+            ],
+        )
+    except Exception as exc:
+        warnings.append(sanitize_warning("build_details_unavailable", log_exc=exc))
+        return "partial"
+    warnings.extend(nd_warns)
+    if err or values is None:
+        reason = err or "empty_response"
+        warnings.append(f"build_details_unavailable:{reason}")
+        return "partial"
+
+    devices: list[dict[str, Any]] = []
+    for row in values:
+        if not isinstance(row, dict) or not _detail_in_scope(
+            row, workspace_id, build_id
+        ):
+            continue
+        collected = _collect_detail_errors(row)
+        state = _as_str(row.get("state"))
+        if not collected and state != _FAILED_BUILD_STATE:
+            continue
+        devices.append(
+            {
+                "device_id": _device_id_from_detail(row),
+                "stage": _as_str(row.get("stage")),
+                "errors": collected,
+                "error_count": len(collected),
+            }
+        )
+    devices.sort(key=lambda item: item["device_id"])
+    total_devices = len(devices)
+    coverage = "full"
+    if _stream_incomplete(warnings):
+        coverage = "partial"
+    if total_devices > MAX_BUILD_ERROR_DEVICES:
+        warnings.append(
+            f"device_errors_truncated:{MAX_BUILD_ERROR_DEVICES}_of_{total_devices}"
+        )
+        devices = devices[:MAX_BUILD_ERROR_DEVICES]
+        coverage = "partial"
+    for device in devices:
+        total_messages = device["error_count"]
+        if total_messages > MAX_BUILD_ERROR_MESSAGES:
+            warnings.append(
+                "device_error_messages_truncated:"
+                f"{device['device_id']}:{MAX_BUILD_ERROR_MESSAGES}_of_{total_messages}"
+            )
+            device["errors"] = device["errors"][:MAX_BUILD_ERROR_MESSAGES]
+            coverage = "partial"
+        if any(err.get("message_truncated") for err in device["errors"]):
+            warnings.append(f"device_error_message_truncated:{device['device_id']}")
+            coverage = "partial"
+    out["device_errors"] = devices
+    out["device_error_count"] = total_devices
+    return coverage
+
+
 def get_cvp_workspace_build(
     datadict: dict[str, Any], workspace_id: str, build_id: str
 ) -> dict[str, Any]:
@@ -745,13 +1020,18 @@ def get_cvp_workspace_build(
         "workspace_id": _as_str(key.get("workspaceId") or key.get("workspace_id")),
         "build_id": _as_str(key.get("buildId") or key.get("build_id")),
         "state": _as_str(value.get("state")),
-        "error": _as_str(value.get("error")),
+        "error": _redact_secrets(_as_str(value.get("error"))),
         "built_by": _as_str(value.get("builtBy") or value.get("built_by")),
         "time": _as_str(msg.get("time") if msg else None),
     }
+    coverage = "full"
+    if out["state"] == _FAILED_BUILD_STATE:
+        coverage = _attach_failed_build_details(
+            datadict, token, base, wid, bid, out, warnings
+        )
     return tool_envelope(
         data_source="resource_api:workspace.v1",
-        coverage="full",
+        coverage=coverage,
         obj=out,
         warnings=warnings,
     )

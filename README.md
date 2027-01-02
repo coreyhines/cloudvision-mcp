@@ -158,6 +158,7 @@ group's parameters and defaults.
 | `endpoints.list` / `endpoints.filter` | LLDP-seeded bulk endpoint lookup, optionally filtered | inventory + LLDP + EndpointLocation |
 | `compliance.designed_config` | Designed CLI and studio provenance | `service_api:compliancecheck.getconfig` |
 | `compliance.config_status` / `compliance.image_status` | Product compliance status; may be unavailable on some tenants | configstatus / imagestatus Resource APIs |
+| `studios.get_build` | Workspace build state; a failed build also returns per-device stage, studio, and error message | `resource_api:workspace.v1` |
 
 Connector-based tools are best-effort: EOS paths differ by release, so `coverage` may be `partial` and `warnings` may explain empty results.
 

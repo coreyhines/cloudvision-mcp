@@ -259,6 +259,7 @@ def test_studios_write_group_catalog_and_confirm_refusal(monkeypatch):
         "set_description",
         "set_port_profile",
         "set_trunk_vlans",
+        "set_address_locking",
         "set_inputs",
         "assign_tags",
         "create_studio",

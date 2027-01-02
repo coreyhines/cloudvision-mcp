@@ -170,6 +170,7 @@ Registered only when `CLOUDVISION_MCP_ALLOW_WRITES=1` is set before the process 
 | `studios_write.create_workspace` / `studios_write.delete_workspace` | Draft workspace lifecycle (delete only while `WORKSPACE_STATE_PENDING`) |
 | `studios_write.build` | `REQUEST_START_BUILD`; poll with `studios.get_workspace` / `studios.get_build` |
 | `studios_write.set_description` | Compare-and-set one port description in `studio-campus-access-interfaces` |
+| `studios_write.set_address_locking` | Compare-and-set IPv4/IPv6 address locking on one access port via `adapterDetails.eosCli` in a `ws-mcp-*` draft. Disruptive: locking can block a device with no known lease. Never submits. |
 | `studios_write.set_inputs` | Generic path-scoped Inputs write, description-only leaf allowlist, never the root path |
 | `studios_write.assign_tags` | Replace a studio's tag query with `expected_current_query` CAS |
 | `studios_write.create_studio` / `studios_write.delete_studio` | Studio upsert / remove with EOS lint on templates |

@@ -42,6 +42,9 @@ from cvp_mcp.grpc.studios_write import (
     delete_cvp_workspace as grpc_delete_workspace,
 )
 from cvp_mcp.grpc.studios_write import (
+    set_cvp_access_interface_address_locking as grpc_set_address_locking,
+)
+from cvp_mcp.grpc.studios_write import (
     set_cvp_access_interface_description as grpc_set_access_description,
 )
 from cvp_mcp.grpc.studios_write import (
@@ -185,6 +188,30 @@ def studios_write_set_port_profile(
         interface,
         expected_current_port_profile,
         new_port_profile,
+        confirm=confirm,
+        preview_token_value=preview_token,
+    )
+
+
+def studios_write_set_address_locking(
+    workspace_id: str,
+    device_id: str,
+    interface: str,
+    expected_current_eos_cli: str,
+    address_families: list[str],
+    confirm: bool = False,
+    preview_token: str | None = None,
+) -> dict:
+    """Compare and set address locking on one access-interface eosCli."""
+    return _write_call(
+        "set_access_interface_address_locking_failed",
+        "set_cvp_access_interface_address_locking",
+        grpc_set_address_locking,
+        workspace_id,
+        device_id,
+        interface,
+        expected_current_eos_cli,
+        address_families,
         confirm=confirm,
         preview_token_value=preview_token,
     )
@@ -558,6 +585,54 @@ def members() -> dict[str, MemberSpec]:
                 **confirmation,
             },
             call=studios_write_set_trunk_vlans,
+        ),
+        "set_address_locking": MemberSpec(
+            action="set_address_locking",
+            description=(
+                "Compare and set IPv4/IPv6 address locking on one access port "
+                "by rewriting only the address locking block in "
+                "adapterDetails.eosCli. Disruptive: locking can block a device "
+                "with no known lease. Never submits; a person reviews the draft."
+            ),
+            required=[
+                "workspace_id",
+                "device_id",
+                "interface",
+                "expected_current_eos_cli",
+                "address_families",
+            ],
+            properties={
+                **workspace_id,
+                "device_id": {
+                    "type": "string",
+                    "description": (
+                        "Device id used verbatim in the interface:<iface>@<device_id> "
+                        "tag locator; no hostname, FQDN, or MAC resolution is performed."
+                    ),
+                },
+                "interface": {
+                    "type": "string",
+                    "description": "Interface name used in the target tag locator.",
+                },
+                "expected_current_eos_cli": {
+                    "type": "string",
+                    "description": (
+                        "Current adapterDetails.eosCli text required for "
+                        "compare-and-set. Empty, missing, or null counts as empty."
+                    ),
+                },
+                "address_families": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["ipv4", "ipv6"]},
+                    "description": (
+                        "Address families to lock: ipv4 and/or ipv6. An empty "
+                        "list removes the address locking block. No free-form CLI."
+                    ),
+                },
+                **confirmation,
+            },
+            call=studios_write_set_address_locking,
+            empty_ok=frozenset({"expected_current_eos_cli"}),
         ),
         "assign_tags": MemberSpec(
             action="assign_tags",

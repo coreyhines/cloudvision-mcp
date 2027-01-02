@@ -387,14 +387,21 @@ def _profile_index(document: Any) -> dict[str, dict[str, Any]]:
 def _effective_mode(
     details: dict[str, Any], document: Any
 ) -> tuple[str | None, str | None]:
-    """The port's switchport mode and where it came from.
+    """The port's switchport mode and where it came from."""
+    return _effective_setting(details, document, "mode")
 
-    A port that leaves ``mode`` unset takes it from its ``portProfile``, and a
+
+def _effective_setting(
+    details: dict[str, Any], document: Any, key: str
+) -> tuple[str | None, str | None]:
+    """One setting of the port and where it came from.
+
+    A port that leaves ``key`` unset takes it from its ``portProfile``, and a
     profile that leaves it unset takes it from its ``parentProfile``. The chain
-    is walked with a seen-set, so a loop resolves to no mode rather than hanging.
+    is walked with a seen-set, so a loop resolves to nothing rather than hanging.
     """
-    if details.get("mode"):
-        return details["mode"], "port"
+    if details.get(key):
+        return details[key], "port"
     profiles = _profile_index(document)
     name = details.get("portProfile")
     seen: set[str] = set()
@@ -403,8 +410,8 @@ def _effective_mode(
         profile = profiles.get(name)
         if not isinstance(profile, dict):
             break
-        if profile.get("mode"):
-            return profile["mode"], f"profile:{name}"
+        if profile.get(key):
+            return profile[key], f"profile:{name}"
         name = profile.get("parentProfile")
     return None, None
 
@@ -1459,6 +1466,535 @@ def set_cvp_access_interface_port_profile(
         _PORT_PROFILE_LEAF,
         confirm,
         preview_token_value=preview_token_value,
+    )
+
+
+# Address locking lives only in ``adapterDetails.eosCli``. The tool rewrites
+# that one block and leaves every other CLI line untouched.
+_ADDRESS_LOCK_FAMILIES: tuple[str, ...] = ("ipv4", "ipv6")
+_DEFAULT_LOCK_INDENT = "  "
+_ADDRESS_LOCK_DISRUPTIVE_WARNING = (
+    "Address locking can block a device that has no known lease."
+)
+
+
+def _canonical_address_families(value: Any) -> list[str] | None:
+    """Return ipv4/ipv6 in stable order, or ``None`` when the list is invalid."""
+    if not isinstance(value, list):
+        return None
+    seen: set[str] = set()
+    for item in value:
+        if item not in _ADDRESS_LOCK_FAMILIES or item in seen:
+            return None
+        seen.add(item)
+    return [name for name in _ADDRESS_LOCK_FAMILIES if name in seen]
+
+
+def _split_cli_lines(text: str) -> tuple[list[str], bool]:
+    if text == "":
+        return [], False
+    ended = text.endswith("\n")
+    lines = text.split("\n")
+    if ended:
+        lines = lines[:-1]
+    return lines, ended
+
+
+def _join_cli_lines(lines: list[str], ended_with_newline: bool) -> str:
+    if not lines:
+        return ""
+    text = "\n".join(lines)
+    if ended_with_newline:
+        return f"{text}\n"
+    return text
+
+
+def _line_indent_prefix(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _parse_address_locking_block(
+    lines: list[str],
+) -> tuple[tuple[int, int, str, list[str]] | None, str | None]:
+    """Locate one interface-level ``address locking`` block.
+
+    Returns ``((start, end, child_indent, families), None)``, ``(None, None)``
+    when no block is present, or ``(None, reason)`` when the block is unknown
+    or ambiguous.
+    """
+    headers: list[int] = []
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped == "address locking" or stripped.startswith("address locking "):
+            if line != "address locking":
+                return None, "unrecognized"
+            headers.append(index)
+    if len(headers) > 1:
+        return None, "unrecognized"
+    if not headers:
+        for line in lines:
+            if _line_indent_prefix(line) and line.strip().startswith("address-family"):
+                return None, "unrecognized"
+        return None, None
+
+    start = headers[0]
+    end = start + 1
+    child_indent: str | None = None
+    families: list[str] = []
+    while end < len(lines):
+        line = lines[end]
+        if not line.strip():
+            break
+        indent = _line_indent_prefix(line)
+        if not indent:
+            break
+        if child_indent is None:
+            child_indent = indent
+        elif indent != child_indent:
+            return None, "unrecognized"
+        body = line[len(indent) :]
+        if body not in ("address-family ipv4", "address-family ipv6"):
+            return None, "unrecognized"
+        family = body.split()[-1]
+        if family in families:
+            return None, "unrecognized"
+        families.append(family)
+        end += 1
+    if not families or child_indent is None:
+        return None, "unrecognized"
+    for index, line in enumerate(lines):
+        if start <= index < end:
+            continue
+        stripped = line.strip()
+        if stripped == "address locking" or stripped.startswith("address locking"):
+            return None, "unrecognized"
+        if _line_indent_prefix(line) and stripped.startswith("address-family"):
+            return None, "unrecognized"
+    return (start, end, child_indent, families), None
+
+
+def _profile_cli_warning(source: str, before: str, after: str) -> str | None:
+    """What the change does to the profile's CLI.
+
+    The studio merges the port over its profile, and an empty ``eosCli`` counts
+    as unset. So any text on the port replaces the profile's text completely.
+    """
+    if not before and after:
+        return (
+            f"The port has no eosCli of its own and uses the one of {source}. "
+            "This change replaces it: the lines in profile_eos_cli no longer "
+            "reach the port."
+        )
+    if before and not after:
+        return (
+            f"The port has no eosCli of its own after this change, so the one "
+            f"of {source} applies again (profile_eos_cli)."
+        )
+    return None
+
+
+def _lock_block_lines(families: list[str], indent: str) -> list[str]:
+    if not families:
+        return []
+    return ["address locking"] + [f"{indent}address-family {name}" for name in families]
+
+
+def _rewrite_address_locking(
+    current_text: str, families: list[str]
+) -> tuple[str | None, str | None]:
+    """Return ``(new_text, error)``.
+
+    Only the lock block is added, changed, or removed.
+    """
+    lines, ended = _split_cli_lines(current_text)
+    parsed, parse_error = _parse_address_locking_block(lines)
+    if parse_error:
+        return None, parse_error
+    if parsed is None:
+        if not families:
+            return current_text, None
+        new_lines = lines + _lock_block_lines(families, _DEFAULT_LOCK_INDENT)
+        return _join_cli_lines(new_lines, ended), None
+    start, end, indent, _current_families = parsed
+    new_lines = lines[:start] + _lock_block_lines(families, indent) + lines[end:]
+    return _join_cli_lines(new_lines, ended), None
+
+
+def set_cvp_access_interface_address_locking(
+    datadict: dict[str, Any],
+    workspace_id: str,
+    device_id: str,
+    interface: str,
+    expected_current_eos_cli: str | None,
+    address_families: list[str],
+    confirm: bool = False,
+    *,
+    preview_token_value: str | None = None,
+) -> dict[str, Any]:
+    """Compare-and-set address locking on one access port via ``eosCli``.
+
+    The caller names address families only. The stored CLI is rewritten in
+    place: other lines stay in order, and the write still has to diff to the
+    single ``adapterDetails.eosCli`` leaf.
+    """
+    tool = "set_cvp_access_interface_address_locking"
+    spec_mismatch = "current_eos_cli_mismatch"
+    if not writes_enabled():
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "writes_disabled",
+            "Writes are disabled; set CLOUDVISION_MCP_ALLOW_WRITES=1 and restart.",
+        )
+
+    workspace = (workspace_id or "").strip()
+    id_error = validate_workspace_id(workspace)
+    if id_error:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            id_error,
+            "Workspace id must be a non-builtin draft id starting with 'ws-mcp-'.",
+            workspace_id=workspace or None,
+        )
+
+    families = _canonical_address_families(address_families)
+    if families is None:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "invalid_address_families",
+            "address_families must be a list of unique values from ipv4, ipv6; "
+            "an empty list removes address locking.",
+            workspace_id=workspace,
+        )
+
+    device = (device_id or "").strip()
+    port = (interface or "").strip()
+    if not device or not port:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "inputs_path_unresolved",
+            "device_id and interface are both required to build the locator.",
+            details={"device_id": device, "interface": port},
+            workspace_id=workspace,
+        )
+    locator = f"interface:{port}@{device}"
+
+    summary, ws_status, ws_warnings = _read_workspace(datadict, workspace)
+    if ws_status == "not_found":
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "workspace_not_found",
+            "Workspace does not exist; create a draft first.",
+            workspace_id=workspace,
+            warnings=ws_warnings,
+        )
+    if ws_status == "read_failed":
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "workspace_read_failed",
+            "Workspace GET failed; refusing to write Inputs.",
+            workspace_id=workspace,
+            warnings=ws_warnings,
+        )
+    state = (summary or {}).get("state") or ""
+    if state != WORKSPACE_STATE_PENDING:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "workspace_not_pending",
+            "Address locking writes are only allowed on pending draft workspaces.",
+            details={"state": state},
+            workspace_id=workspace,
+            warnings=ws_warnings,
+        )
+
+    studio_env = get_cvp_studio(datadict, ACCESS_INTERFACE_STUDIO_ID, "")
+    studio_obj = studio_env.get("object") or {}
+    if studio_env.get("coverage") != "full" or not isinstance(studio_obj, dict):
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "preflight_failed",
+            "Studio GET failed; refusing Inputs write.",
+            workspace_id=workspace,
+            warnings=list(studio_env.get("warnings") or []),
+        )
+    if studio_obj.get("immutable") is True or studio_obj.get("from_package") is True:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            (
+                "studio_from_package"
+                if studio_obj.get("from_package") is True
+                else "studio_immutable"
+            ),
+            "Refusing Inputs write on an immutable or packaged studio.",
+            workspace_id=workspace,
+        )
+
+    expected = "" if expected_current_eos_cli is None else expected_current_eos_cli
+    if not isinstance(expected, str):
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            spec_mismatch,
+            "eosCli values must be strings.",
+            workspace_id=workspace,
+        )
+
+    document, source_workspace, load_error, warnings = _load_root_inputs(
+        datadict, workspace
+    )
+    if load_error:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            load_error,
+            "Could not read the access-interface Inputs document.",
+            details={"studio_id": ACCESS_INTERFACE_STUDIO_ID},
+            workspace_id=workspace,
+            warnings=warnings,
+        )
+
+    matches = _find_locator_rows(document, locator)
+    if len(matches) != 1:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "inputs_path_not_found",
+            f"Expected exactly one row for {locator}, found {len(matches)}.",
+            details={"locator": locator, "matches": len(matches)},
+            workspace_id=workspace,
+            warnings=warnings,
+        )
+    row_path, row = matches[0]
+
+    details, details_path = _resolve_adapter_details(row, row_path)
+    if details is None:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "inputs_path_unresolved",
+            "Matched row has no adapterDetails object.",
+            details={"locator": locator, "row_path": row_path},
+            workspace_id=workspace,
+            warnings=warnings,
+        )
+
+    raw_current = details["eosCli"] if "eosCli" in details else None
+    if raw_current is None:
+        current = ""
+    elif isinstance(raw_current, str):
+        current = raw_current
+    else:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            spec_mismatch,
+            "Current eosCli is not a string.",
+            details={"locator": locator},
+            workspace_id=workspace,
+            warnings=warnings,
+        )
+    if current != expected:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            spec_mismatch,
+            "Current eosCli does not match expected_current_eos_cli.",
+            details={
+                "locator": locator,
+                "current_eos_cli": current,
+                "expected_current_eos_cli": expected,
+            },
+            workspace_id=workspace,
+            warnings=warnings,
+        )
+
+    new_text, rewrite_error = _rewrite_address_locking(current, families)
+    if rewrite_error:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "address_locking_block_unrecognized",
+            "The stored eosCli has an address locking block this tool does not "
+            "know, or indentation that makes the block ambiguous.",
+            details={"locator": locator, "current_eos_cli": current},
+            workspace_id=workspace,
+            warnings=warnings,
+        )
+    if new_text == current:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "address_locking_unchanged",
+            "The requested address locking state is already stored on this port.",
+            details={"locator": locator, "current_eos_cli": current},
+            workspace_id=workspace,
+            warnings=warnings,
+        )
+
+    leaf_path = f"{details_path}.eosCli"
+    patched = copy.deepcopy(document)
+    patched_matches = _find_locator_rows(patched, locator)
+    patched_details = None
+    if len(patched_matches) == 1:
+        patched_row_path, patched_row = patched_matches[0]
+        patched_details, _ = _resolve_adapter_details(patched_row, patched_row_path)
+    if patched_details is None:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "inputs_path_unresolved",
+            "Could not re-locate adapterDetails in the copied tree.",
+            details={"locator": locator, "row_path": row_path},
+            workspace_id=workspace,
+            warnings=warnings,
+        )
+
+    if new_text == "":
+        if "eosCli" not in details:
+            patched_details.pop("eosCli", None)
+        elif raw_current is None:
+            patched_details["eosCli"] = None
+        else:
+            patched_details["eosCli"] = ""
+    else:
+        patched_details["eosCli"] = new_text
+
+    before_json = json.dumps(document, sort_keys=True, default=str)
+    after_json = json.dumps(patched, sort_keys=True, default=str)
+    changed = _changed_leaf_paths(json.loads(before_json), json.loads(after_json))
+    if changed != [leaf_path]:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "tree_diff_not_eos_cli_only",
+            "The patched tree differs from the current tree in more than "
+            "the eosCli leaf.",
+            details={
+                "locator": locator,
+                "expected_leaf": leaf_path,
+                "changed_leaves": changed[:10],
+                "changed_count": len(changed),
+            },
+            workspace_id=workspace,
+            warnings=warnings,
+        )
+
+    introduced = sorted(
+        set(_disruptive_hits(after_json)) - set(_disruptive_hits(before_json))
+    )
+    if introduced:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "disruptive_content_forbidden",
+            "The patched inputs document introduces EOS-disruptive text.",
+            details={"matched": introduced},
+            workspace_id=workspace,
+            warnings=warnings,
+        )
+
+    body = {
+        "key": {
+            "studioId": ACCESS_INTERFACE_STUDIO_ID,
+            "workspaceId": workspace,
+            "path": {"values": []},
+        },
+        "inputs": json.dumps(patched),
+    }
+    token_args = {
+        "workspace_id": workspace,
+        "device_id": device,
+        "interface": port,
+        "expected_current_eos_cli": expected,
+        "address_families": families,
+        "inputs_sha256": inputs_sha256(document),
+    }
+    profile_cli, profile_source = _effective_setting(
+        {"portProfile": details.get("portProfile")}, document, "eosCli"
+    )
+    preview_warnings = list(warnings) + [_ADDRESS_LOCK_DISRUPTIVE_WARNING]
+    if profile_cli and profile_source:
+        profile_warning = _profile_cli_warning(profile_source, current, new_text or "")
+        if profile_warning:
+            preview_warnings.append(profile_warning)
+    fields: dict[str, Any] = {
+        "operation": "set_address_locking",
+        "studio_id": ACCESS_INTERFACE_STUDIO_ID,
+        "device_id": device,
+        "interface": port,
+        "locator": locator,
+        "inputs_source_workspace_id": source_workspace,
+        "before_eos_cli": current,
+        "after_eos_cli": new_text,
+        "profile_eos_cli": profile_cli,
+        "address_families": families,
+        "inputs_sha256": inputs_sha256(document),
+        "changed_leaves": 1,
+        "changed_leaf_path": leaf_path,
+        "posted_at_root": True,
+        "disruptive": True,
+        "resource_time": None,
+    }
+
+    if confirm is not True:
+        fields["preview_token"] = preview_token(tool, token_args)
+        return _outcome(
+            tool,
+            _INPUTS_SOURCE,
+            outcome="preview",
+            workspace_id=workspace,
+            fields=fields,
+            next_action="Re-call with confirm=True and this preview_token.",
+            warnings=preview_warnings,
+        )
+
+    token_error = check_preview_token(tool, token_args, preview_token_value)
+    if token_error:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            token_error,
+            "confirm=True requires the preview_token from a matching dry run.",
+            workspace_id=workspace,
+            warnings=preview_warnings,
+        )
+
+    cvtoken, base, _ = _credentials(datadict)
+    response, err = post_resource_config(
+        base,
+        INPUTS_CONFIG_PATH,
+        body,
+        cvtoken,
+        cafile=datadict.get("cert"),
+        cvp_endpoint=str(datadict.get("cvp") or ""),
+    )
+    if err:
+        return _refused(
+            tool,
+            _INPUTS_SOURCE,
+            "resource_write_failed",
+            "InputsConfig POST failed.",
+            details={"reason": err},
+            workspace_id=workspace,
+            warnings=preview_warnings,
+        )
+    fields["resource_time"] = _resource_time(response)
+    return _outcome(
+        tool,
+        _INPUTS_SOURCE,
+        outcome="accepted",
+        workspace_id=workspace,
+        fields=fields,
+        next_action="build_cvp_workspace",
+        warnings=preview_warnings,
     )
 
 

@@ -86,17 +86,27 @@ _ACTIONS: frozenset[str] = frozenset({"forward", "drop"})
 _PROTOCOLS: frozenset[str] = frozenset({"TCP/UDP", "ICMP"})
 _CONFIG_PROTOCOLS: frozenset[str] = frozenset({"tcp", "udp", "icmp"})
 
-# Accepted keys per collection. Derived from the live root row captured
-# 2026-09-02 (tests/fixtures/inputs_mss_service_root_2026-09-02.json); the
-# fixture wins over the draft spec wherever they disagreed (``monitorName`` is
-# stored on drop rules too, rules carry no ``description``, service
-# configurations may omit ``icmpTypes``).
+# Accepted keys per collection. The 2026-09-02 capture
+# (tests/fixtures/inputs_mss_service_root_2026-09-02.json) set the original
+# allowlist and still wins over the draft spec wherever they disagreed
+# (``monitorName`` is stored on drop rules too, rules carry no ``description``,
+# service configurations may omit ``icmpTypes``). A later read of the live MSS
+# Service studio showed every rule also stores ``sourcesOperation`` and
+# ``destinationsOperation`` (``union`` or ``intersection``). Those keys are
+# optional on input; the invented fixture
+# tests/fixtures/inputs_mss_service_root_operations_invented.json shows the
+# shape and is not a capture.
 _GROUP_KEYS = frozenset({"name", "membership"})
 _SERVICE_KEYS = frozenset({"name", "protocols", "configurations"})
 _SERVICE_CONFIG_KEYS = frozenset(
     {"protocol", "sourceports", "destinationports", "icmpTypes"}
 )
 _SERVICE_CONFIG_REQUIRED = ("protocol", "sourceports", "destinationports")
+_RULE_OPERATIONS = frozenset({"union", "intersection"})
+_RULE_OPERATION_FIELDS = (
+    ("sourcesOperation", "sources"),
+    ("destinationsOperation", "destinations"),
+)
 _RULE_KEYS = frozenset(
     {
         "name",
@@ -107,6 +117,8 @@ _RULE_KEYS = frozenset(
         "packet",
         "direction",
         "monitorName",
+        "sourcesOperation",
+        "destinationsOperation",
     }
 )
 _RULE_REQUIRED = (
@@ -329,6 +341,16 @@ def _validate_entry(collection: str, entry: Any, path: str) -> None:
             or not entry["monitorName"].strip()
         ):
             raise _Invalid(f"{path}.monitorName", "must be a non-empty string")
+        allowed_ops = sorted(_RULE_OPERATIONS)
+        for field, _side in _RULE_OPERATION_FIELDS:
+            if field in entry and (
+                not isinstance(entry[field], str)
+                or entry[field] not in _RULE_OPERATIONS
+            ):
+                raise _Invalid(
+                    f"{path}.{field}",
+                    f"must be one of {allowed_ops}",
+                )
         return
 
     if collection == "policies":
@@ -514,6 +536,10 @@ def _validate_document_shape(document: dict[str, Any]) -> dict[str, Any] | None:
                     return bad(f"{path}.monitorName", "must be a string or absent")
                 if not isinstance(entry.get("action"), str):
                     return bad(f"{path}.action", "must be a string")
+                for field, _side in _RULE_OPERATION_FIELDS:
+                    value = entry.get(field)
+                    if value is not None and not isinstance(value, str):
+                        return bad(f"{path}.{field}", "must be a string or absent")
             if collection == "policies":
                 value = entry.get("policyRules")
                 if not isinstance(value, list) or not all(
@@ -528,11 +554,17 @@ def _apply_operations(
 ) -> tuple[dict[str, Any], dict[str, list[str]], dict[str, Any] | None]:
     """Apply validated ops to a deep copy. Returns ``(after, summary, refusal)``."""
     after = copy.deepcopy(document)
-    summary: dict[str, list[str]] = {"added": [], "replaced": [], "removed": []}
+    summary: dict[str, list[str]] = {
+        "added": [],
+        "replaced": [],
+        "removed": [],
+        "warnings": [],
+    }
     accepted_names = set(_names(after, "acceptedGroups"))
     monitor_names = set(_names(after, "monitorObjects"))
 
     for index, op in enumerate(operations):
+        document_uses_operations = _document_uses_rule_operations(after)
         path = f"operations[{index}]"
         kind = op["op"]
 
@@ -613,8 +645,19 @@ def _apply_operations(
         for position, existing in enumerate(entries):
             if _entry_name(existing) == name:
                 # Merge, do not replace: keys the op does not name (an optional
-                # ``description``, or a field CVP adds later) survive the edit.
+                # ``description``, a stored rule operation, or a field CVP adds
+                # later) survive the edit.
                 entries[position] = {**existing, **copy.deepcopy(entry)}
+                if collection == "rules":
+                    fill_error = _complete_rule_operations(
+                        entries[position],
+                        entry,
+                        document_uses_operations,
+                        f"{path}.entry",
+                        summary["warnings"],
+                    )
+                    if fill_error:
+                        return after, summary, fill_error
                 if label not in summary["added"] and label not in summary["replaced"]:
                     summary["replaced"].append(label)
                 break
@@ -629,10 +672,92 @@ def _apply_operations(
                         "details": {"path": f"{path}.entry.name", "policy": name},
                     },
                 )
-            entries.append(copy.deepcopy(entry))
+            written = copy.deepcopy(entry)
+            if collection == "rules":
+                fill_error = _complete_rule_operations(
+                    written,
+                    entry,
+                    document_uses_operations,
+                    f"{path}.entry",
+                    summary["warnings"],
+                )
+                if fill_error:
+                    return after, summary, fill_error
+            entries.append(written)
             summary["added"].append(label)
 
     return after, summary, None
+
+
+def _document_uses_rule_operations(document: dict[str, Any]) -> bool:
+    """True when stored rules carry an operation key, or there are no rules yet."""
+    rules = document.get("rules") or []
+    if not rules:
+        return True
+    for rule in rules:
+        if isinstance(rule, dict) and any(
+            rule.get(field) is not None for field, _side in _RULE_OPERATION_FIELDS
+        ):
+            return True
+    return False
+
+
+def _complete_rule_operations(
+    rule: dict[str, Any],
+    entry: dict[str, Any],
+    document_uses_operations: bool,
+    path: str,
+    warnings: list[str],
+) -> dict[str, Any] | None:
+    """Keep stored operations; fill ``intersection`` only when it is unambiguous.
+
+    A document whose rules already store the keys needs them on every rule the
+    studio will build. One group (or ``<any>``) is the same under union and
+    intersection, so a missing value becomes ``intersection``. Several groups
+    are not guessed: union matches more sources than intersection.
+    """
+    require = document_uses_operations or any(
+        field in entry for field, _side in _RULE_OPERATION_FIELDS
+    )
+    if not require:
+        return None
+    allowed = sorted(_RULE_OPERATIONS)
+    for field, side in _RULE_OPERATION_FIELDS:
+        if rule.get(field) is not None:
+            continue
+        groups = rule.get(side) or []
+        if isinstance(groups, list) and len(groups) > 1:
+            return {
+                "code": "mss_operation_invalid",
+                "message": (
+                    f"{field} is required when {side} names several groups; "
+                    f"must be one of {allowed}."
+                ),
+                "details": {
+                    "path": f"{path}.{field}",
+                    "reason": (
+                        f"required when {side} has several groups; "
+                        f"must be one of {allowed}"
+                    ),
+                },
+            }
+        rule[field] = "intersection"
+        warnings.append(
+            f"mss_rule_operation_filled:{rule['name']}:{field}:intersection"
+        )
+    return None
+
+
+def _intersected_mapper_covers(document: dict[str, Any], groups: list[str]) -> bool:
+    mapper = document.get("hiddenIntersectedGroupsMapper")
+    if not isinstance(mapper, list):
+        return False
+    # The studio template looks the sorted group list up in this key.
+    wanted = sorted(groups)
+    return any(
+        isinstance(item, dict) and item.get("intersectedGroups") == wanted
+        for item in mapper
+    )
 
 
 # --- result checks ----------------------------------------------------------
@@ -743,6 +868,19 @@ def _check_result(
             and _endpoints_any(rule)
         ):
             warnings.append(f"mss_rule_broad:{rule_name}")
+        if f"rules:{rule_name}" not in touched:
+            continue
+        for field, side in _RULE_OPERATION_FIELDS:
+            groups = rule.get(side) or []
+            if (
+                rule.get(field) == "intersection"
+                and isinstance(groups, list)
+                and len(groups) > 1
+                and not _intersected_mapper_covers(after, groups)
+            ):
+                warnings.append(
+                    f"mss_rule_intersection_mapper_missing:{rule_name}:{field}"
+                )
     for policy in after["policies"]:
         ordered = [rules[n] for n in policy["policyRules"] if n in rules]
         for position, rule in enumerate(ordered):
@@ -852,7 +990,12 @@ def set_cvp_mss_policy_inputs(
         result_error, result_warnings = _check_result(after, touched)
         if result_error:
             return after, entry_summary, result_error
-        return after, {**entry_summary, "warnings": result_warnings}, None
+        fill_warnings = list(entry_summary.get("warnings") or [])
+        return (
+            after,
+            {**entry_summary, "warnings": [*fill_warnings, *result_warnings]},
+            None,
+        )
 
     return run_root_inputs_cas(
         datadict,

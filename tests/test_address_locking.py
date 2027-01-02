@@ -377,3 +377,15 @@ def test_mainline_workspace_is_refused():
         )
     assert _code(env) == "workspace_id_required"
     urlopen.assert_not_called()
+
+
+def test_lines_after_the_lock_block_stay():
+    before = f"{BASE_CLI}\n{LOCK_IPV4}\nspanning-tree portfast"
+    env, _, _ = _call([_row("", _document(before))], expected=before, families=["ipv6"])
+    assert _obj(env)["after_eos_cli"] == (
+        f"{BASE_CLI}\naddress locking\n  address-family ipv6\nspanning-tree portfast"
+    )
+    env, _, _ = _call([_row("", _document(before))], expected=before, families=[])
+    assert _obj(env)["after_eos_cli"] == f"{BASE_CLI}\nspanning-tree portfast"
+    assert any("turns address locking off" in w for w in env["warnings"])
+    assert not any("no known lease" in w for w in env["warnings"])

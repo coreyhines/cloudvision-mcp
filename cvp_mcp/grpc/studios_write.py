@@ -1473,6 +1473,10 @@ def set_cvp_access_interface_port_profile(
 # that one block and leaves every other CLI line untouched.
 _ADDRESS_LOCK_FAMILIES: tuple[str, ...] = ("ipv4", "ipv6")
 _DEFAULT_LOCK_INDENT = "  "
+_ADDRESS_UNLOCK_WARNING = (
+    "This turns address locking off: the port no longer checks the addresses a "
+    "device uses."
+)
 _ADDRESS_LOCK_DISRUPTIVE_WARNING = (
     "Address locking can block a device that has no known lease."
 )
@@ -1920,7 +1924,9 @@ def set_cvp_access_interface_address_locking(
     profile_cli, profile_source = _effective_setting(
         {"portProfile": details.get("portProfile")}, document, "eosCli"
     )
-    preview_warnings = list(warnings) + [_ADDRESS_LOCK_DISRUPTIVE_WARNING]
+    preview_warnings = list(warnings) + [
+        _ADDRESS_LOCK_DISRUPTIVE_WARNING if families else _ADDRESS_UNLOCK_WARNING
+    ]
     if profile_cli and profile_source:
         profile_warning = _profile_cli_warning(profile_source, current, new_text or "")
         if profile_warning:
